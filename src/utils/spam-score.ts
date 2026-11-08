@@ -191,7 +191,7 @@ const isString = (value: unknown): value is string => typeof value === 'string'
 
 // The text part and the HTML part are both scored (AC-048): spam can hide in either. Each raw part is capped at 64 KB
 // before any processing, and the HTML-derived text is capped again.
-const getBodyParts = (parsed: ParsedMail): string[] => {
+export const getBodyParts = (parsed: ParsedMail): string[] => {
   const text = isString(parsed.text) ? parsed.text.slice(0, MAX_SCORED_TEXT_LENGTH) : ''
   const html = isString(parsed.html)
     ? htmlToText(parsed.html.slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
