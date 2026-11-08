@@ -86,7 +86,9 @@ Retiring the old value first leaves warm containers authenticating with a key th
 Each recipient account classifies every inbound message with its own `spamFilter` settings (sensitivity, block
 phrases, trusted senders), falling back to the default filter (medium sensitivity, no phrases, no trusted senders)
 for accounts that have none. Classification lives in `src/utils/spam-score.ts`; block-phrase matching lives in
-`src/utils/phrase-matching.ts`.
+`src/utils/phrase-matching.ts`. `emails-email-api` keeps identical copies of the body-part and sender-rule code
+(`getBodyParts`, `matchesSenderRule`) for its phrase impact check, pinned by `__tests__/unit/spam-body-vectors.json`;
+change both repos together.
 
 - A copy classified as spam is recorded in the account's `spam` folder instead of `inbox`, raises no notification,
   and is never forwarded. A forward target listed by any account that classified the message as spam is withheld
