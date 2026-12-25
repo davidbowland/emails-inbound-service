@@ -782,6 +782,8 @@ describe('spam-score', () => {
       it.each([
         ['text', { text: pathologicalText }],
         ['html', { html: pathologicalText, text: undefined }],
+        ['repeated long tag', { html: `<a ${'x'.repeat(2_100)}>`.repeat(500), text: undefined }],
+        ['unclosed tag of base64 marks', { html: `<a ${';base64,'.repeat(megabyte / 8)}`, text: undefined }],
       ])('should classify a 1 MB pathological %s body against 100 entries quickly', (_, body) => {
         const parsed = parsedMail({ subject: '(a+)+$'.repeat(200), ...body })
         const run = () => classifyEmail(parsed, passReceipt, envelopeSender, recipientDomains, filter)

@@ -85,8 +85,8 @@ Retiring the old value first leaves warm containers authenticating with a key th
 
 Each recipient account classifies every inbound message with its own `spamFilter` settings (sensitivity, block
 phrases, trusted senders, and the opt-in rule for suspicious senders), falling back to the default filter (medium
-sensitivity, no phrases, no trusted senders, rule off) for accounts that have none. Classification lives in `src/utils/spam-score.ts`; block-phrase matching lives in
-`src/utils/phrase-matching.ts`. `emails-email-api` keeps identical copies of the body-part, sender-rule and settings
+sensitivity, no phrases, no trusted senders, rule off) for accounts that have none. Classification lives in
+`src/utils/spam-score.ts`; block-phrase matching lives in `src/utils/phrase-matching.ts`. `emails-email-api` keeps identical copies of the body-part, sender-rule and settings
 code (`getBodyParts`, `matchesSenderRule`, `isCaughtBySettings`) for its spam suggestions and impact check, pinned by
 `__tests__/unit/spam-body-vectors.json`; change both repos together.
 
