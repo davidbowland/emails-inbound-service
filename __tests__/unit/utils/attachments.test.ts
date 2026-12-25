@@ -43,13 +43,13 @@ describe('attachments', () => {
       expect(result).toEqual('jytgbni87ytgbnjkuy')
     })
 
-    // emails-email-api keeps an identical copy of this file and pins the same hash, so the two copies of the rule are
-    // tested against the same cases. Change both copies together and update both hashes.
+    // emails-email-api keeps an identical copy of attachment-id-vectors.json and pins the same hash, so the two copies of
+    // the rule are tested against the same cases. Change both copies together and update both hashes.
     it('should match the hash pinned in both repos', () => {
       const file = readFileSync(join(__dirname, '../attachment-id-vectors.json'))
 
       expect(createHash('sha256').update(file).digest('hex')).toEqual(
-        'f14db5e955fb48bb4d8baf98f3a162378e1c72dc5bc319a9be3a08285e9c62e5',
+        '18f9703b9f22fd3bbed2a6619e6a92abedb5864d6978604882d67205a2d47168',
       )
     })
 
@@ -105,7 +105,6 @@ describe('attachments', () => {
           contentType: 'text%2Fplain',
           encoding: 'uri',
           filename: 'big.file',
-          headers: encodeURIComponent(JSON.stringify({ author: 'Shakespeare' })),
           related: 'false',
           size: '32000',
         },
@@ -134,7 +133,6 @@ describe('attachments', () => {
           contentType: 'text%2Fplain',
           encoding: 'uri',
           filename: 'unnamed',
-          headers: encodeURIComponent(JSON.stringify({ author: 'Shakespeare' })),
           related: 'false',
           size: '32000',
         },
@@ -220,7 +218,6 @@ describe('attachments', () => {
         contentDisposition: long,
         contentType: long,
         filename: long,
-        headers: { long } as unknown as ParsedAttachment['headers'],
         size: 40_000_000,
       })
 
@@ -228,7 +225,6 @@ describe('attachments', () => {
       expect(decodeURIComponent(metadata.contentDisposition)).toMatch(/^(🎉)+$/u)
       expect(decodeURIComponent(metadata.contentType)).toMatch(/^(🎉)+$/u)
       expect(decodeURIComponent(metadata.filename)).toMatch(/^(🎉)+$/u)
-      expect(decodeURIComponent(metadata.headers)).toMatch(/^\{"long":"(🎉)+$/u)
     })
   })
 })

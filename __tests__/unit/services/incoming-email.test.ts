@@ -126,19 +126,20 @@ describe('incoming-email service', () => {
       ])
     })
 
-    it('should delete the remaining attachments and log when one delete fails', async () => {
+    it('should delete the remaining objects and log when deletes fail', async () => {
       const failing = { ...uploadedAttachment, content: `inbound/${messageId}/private-cid`, size: 12 }
       const s3Error = Object.assign(new Error('Access denied to private-cid'), { name: 'AccessDenied' })
       jest.mocked(emails).getAccount.mockResolvedValue({ bounceSenders: [] })
       jest.mocked(attachments).uploadAttachments.mockResolvedValueOnce([failing, uploadedAttachment])
       // The first delete is of the raw message
-      jest.mocked(s3).deleteS3Object.mockResolvedValueOnce({}).mockRejectedValueOnce(s3Error)
+      jest.mocked(s3).deleteS3Object.mockRejectedValueOnce(s3Error).mockRejectedValueOnce(s3Error)
 
       await expect(processReceivedEmail(messageId, receiptFor(recipients), senderEmail)).resolves.toBeUndefined()
 
       expect(s3.deleteS3Object).toHaveBeenCalledWith(uploadedAttachment.content)
       expect(jest.mocked(logging.logError).mock.calls).toEqual([
-        ['Unable to delete attachment', { error: 'AccessDenied', messageId, size: 12 }],
+        ['Unable to delete inbound object', { error: 'AccessDenied', messageId }],
+        ['Unable to delete inbound object', { error: 'AccessDenied', messageId, size: 12 }],
       ])
     })
 

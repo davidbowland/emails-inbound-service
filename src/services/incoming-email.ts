@@ -133,6 +133,16 @@ const processRecipients = async (
   }
 }
 
+const deleteInboundObject = async (key: string, context: { messageId: string; size?: number }): Promise<void> => {
+  try {
+    await deleteS3Object(key)
+  } catch (error: any) {
+    // A deliberate exception to "only catch expected exceptions": the email is already processed, and one failed delete
+    // must not stop the others. Only the error name is logged -- S3 error messages can contain the key.
+    logError('Unable to delete inbound object', { error: error?.name, ...context })
+  }
+}
+
 export const processReceivedEmail = async (
   messageId: string,
   receipt: SESReceipt,
@@ -186,14 +196,8 @@ export const processReceivedEmail = async (
     await bounceReceivedEmail(address, messageId)
   }
 
-  await deleteS3Object(`inbound/${messageId}`)
+  await deleteInboundObject(`inbound/${messageId}`, { messageId })
   for (const attachment of attachments) {
-    try {
-      await deleteS3Object(attachment.content)
-    } catch (error: any) {
-      // A deliberate exception to "only catch expected exceptions": the email is already processed, and one failed
-      // delete must not stop the others. Only the error name is logged -- S3 error messages can contain the key.
-      logError('Unable to delete attachment', { error: error?.name, messageId, size: attachment.size })
-    }
+    await deleteInboundObject(attachment.content, { messageId, size: attachment.size })
   }
 }

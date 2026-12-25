@@ -66,12 +66,12 @@ const createMessage = (...attachments: string[][]): string =>
     '',
   ].join('\r\n')
 
-type S3Responses = Record<string, (command: { Key: string }) => Promise<unknown>>
+type S3Handlers = Record<string, (command: { Key: string }) => Promise<unknown>>
 
-const receiveMessage = async (message: string, s3Failures: S3Responses = {}): Promise<void> => {
+const receiveMessage = async (message: string, failingHandlers: S3Handlers = {}): Promise<void> => {
   const succeed = async () => ({ Body: message })
-  const responses: S3Responses = { copy: succeed, delete: succeed, get: succeed, put: succeed, ...s3Failures }
-  mockSend.mockImplementation((command: { Key: string; operation: string }) => responses[command.operation](command))
+  const handlers: S3Handlers = { copy: succeed, delete: succeed, get: succeed, put: succeed, ...failingHandlers }
+  mockSend.mockImplementation((command: { Key: string; operation: string }) => handlers[command.operation](command))
   await handleIncomingEmail(event)
 }
 
@@ -86,7 +86,7 @@ const s3Keys = (operation: string, prefix: string): string[] =>
     .filter((command) => command.operation === operation && command.Key.startsWith(prefix))
     .map((command) => command.Key)
 
-describe('odd attachments', () => {
+describe('incoming-email handler attachments', () => {
   beforeAll(() => {
     mockGet.mockResolvedValue({ data: { bounceSenders: [], forwardTargets: ['forward@example.com'] } })
     mockPost.mockResolvedValue({ status: 204 })
@@ -182,7 +182,7 @@ describe('odd attachments', () => {
     ]
     const message = createMessage(slashAttachment, plainAttachment, namelessAttachment)
 
-    // The first copy and the first delete are of the raw message, whose key holds no attachment id
+    // The first copy is of the raw message, whose key holds no attachment id
     it.each([
       ['nothing fails', {}, []],
       ['uploads fail', { put: rejectWithKey }, ['Unable to upload attachment']],
@@ -191,13 +191,9 @@ describe('odd attachments', () => {
         { copy: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
         ['Unable to copy attachment to account', 'Unable to copy attachment for forwarding'],
       ],
-      [
-        'deletes fail',
-        { delete: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
-        ['Unable to delete attachment'],
-      ],
-    ])('should log no attachment id when %s', async (_, s3Failures, expectedErrors) => {
-      await receiveMessage(message, s3Failures)
+      ['deletes fail', { delete: rejectWithKey }, ['Unable to delete inbound object']],
+    ])('should log no attachment id when %s', async (_, failingHandlers, expectedErrors) => {
+      await receiveMessage(message, failingHandlers)
 
       const { log, logError, logWarn } = jest.mocked(logging)
       const logged = inspect([log.mock.calls, logError.mock.calls, logWarn.mock.calls], { depth: null })

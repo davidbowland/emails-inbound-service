@@ -20,8 +20,7 @@ export const forwardEmail = async (
         await copyS3Object(attachment.content, s3Key)
         return [{ ...attachment, content: s3Key }]
       } catch (error: any) {
-        // A deliberate exception to "only catch expected exceptions": forwarding without one attachment is cheaper than
-        // not forwarding. Only the error name is logged -- S3 error messages can echo the request.
+        // Deliberately catches everything: forwarding without one attachment is cheaper than not forwarding. Only the error name is logged -- S3 error messages can echo the request.
         logError('Unable to copy attachment for forwarding', { error: error?.name, messageId, size: attachment.size })
         return []
       }
