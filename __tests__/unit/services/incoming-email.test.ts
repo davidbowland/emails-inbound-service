@@ -626,6 +626,23 @@ describe('incoming-email service', () => {
         expect(logged).not.toContain('@')
         expect(logged).not.toContain(parsedContents.subject as string)
       })
+
+      it('should register the email without a result, logging only the error name, when computing it throws', async () => {
+        jest.mocked(emails).getAccount.mockResolvedValue({ bounceSenders: [] })
+        jest.mocked(spamScore).getSpamResult.mockImplementationOnce(() => {
+          throw new TypeError(`cannot score ${parsedContents.subject} from sender@example.com`)
+        })
+
+        await processReceivedEmail(messageId, receiptFor(['e@mail.address']), senderEmail)
+
+        expect(jest.mocked(logging.logWarn).mock.calls).toEqual([
+          ['Unable to compute spam result', { error: 'TypeError', messageId }],
+        ])
+        expect(jest.mocked(emails.registerReceivedEmail).mock.calls).toEqual([
+          ['e@mail.address', messageId, parsedContents, 'inbox'],
+        ])
+        expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('e', messageId)
+      })
     })
   })
 })

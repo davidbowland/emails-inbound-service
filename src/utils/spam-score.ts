@@ -1,4 +1,4 @@
-import type { ParsedMail, SESReceipt, SpamFilter, SpamSensitivity } from '../types'
+import type { ParsedMail, SESReceipt, SpamFilter, SpamResult, SpamSensitivity } from '../types'
 import { matchesSenderRule } from './bounce'
 import { createPhraseMatcher, toWords } from './phrase-matching'
 
@@ -14,6 +14,8 @@ export const DEFAULT_SPAM_FILTER: SpamFilter = { blockPhrases: [], sensitivity: 
 // Spam when the weighted score reaches the threshold. Low sensitivity needs the most evidence (fewest catches).
 export const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
 
+// Added to a classification's rule ids when only the opt-in blockSuspiciousSenders rule caught the mail
+const SUSPICIOUS_SENDER_RULE_ID = 'suspicious-sender'
 // The two signs the opt-in blockSuspiciousSenders rule needs together
 export const SUSPICIOUS_SENDER_SIGNS: string[] = ['display-name-mismatch', 'dmarc-fail']
 
@@ -358,6 +360,24 @@ const SIGNALS: { fires: (context: ScoringContext) => boolean; id: SignalId }[] =
   { fires: ({ receipt }) => receipt.spamVerdict?.status === 'GRAY', id: 'ses-gray' },
 ]
 
+const getScoringContext = (parsed: ParsedMail, receipt: SESReceipt, recipientDomains: string[]): ScoringContext => {
+  const subject = (isString(parsed.subject) ? parsed.subject : '').slice(0, MAX_SUBJECT_LENGTH)
+  const bodyParts = getBodyParts(parsed)
+  // The subject and each body part are matched separately so a phrase never spans two of them
+  const matchers = [subject, ...bodyParts].map((part) => createPhraseMatcher(toWords(part)))
+  // Blank lines between parts: no word, domain or single-line signal pattern can join across them
+  const text = [subject, ...bodyParts].join('\n\n')
+  return {
+    matchesPhrase: (phraseWords) => matchers.some((matches) => matches(phraseWords)),
+    parsed,
+    receipt,
+    recipientDomains: stringList(recipientDomains),
+    signalText: text.normalize('NFKC').replace(FORMAT_CHARACTERS, ''),
+    subject,
+    text,
+  }
+}
+
 const scoreSignals = (context: ScoringContext): { ruleIds: string[]; score: number } => {
   const fired = [
     ...SIGNALS.map(({ fires, id }) => ({ id, value: fires(context) ? SIGNAL_WEIGHTS[id] : 0 })),
@@ -384,25 +404,40 @@ const getSingleFromAddress = (parsed: ParsedMail): string | undefined => {
   return fromHeaderCount === 1 && Array.isArray(addresses) && addresses.length === 1 ? addresses[0]?.address : undefined
 }
 
-// Trust requires authentication: the envelope sender with SPF PASS, or the single From address with DMARC PASS.
-// Reply-To is forgeable and never consulted.
+// SES reports a bounce's null envelope sender as nothing between the angle brackets
+const isAddress = (value: unknown): value is string => isString(value) && value !== '' && value !== '<>'
+
+// The senders the SES receipt authenticated: the envelope sender with SPF PASS, and the single From address with DMARC
+// PASS. Reply-To is forgeable and never consulted. Lowercase, as sender rules ignore case.
+const getVerifiedSenders = (parsed: ParsedMail, receipt: SESReceipt, envelopeSender: string): string[] => {
+  const envelopeAddress = receipt.spfVerdict?.status === 'PASS' ? envelopeSender : undefined
+  const fromAddress = receipt.dmarcVerdict?.status === 'PASS' ? getSingleFromAddress(parsed) : undefined
+  return [...new Set([envelopeAddress, fromAddress].filter(isAddress).map((address) => address.toLowerCase()))]
+}
+
+// Trust requires authentication, so only verified senders are compared with the owner's list
 const isTrustedSender = (
   parsed: ParsedMail,
   receipt: SESReceipt,
   envelopeSender: string,
   trustedSenders: string[],
-): boolean => {
-  const fromAddress = getSingleFromAddress(parsed)
-  const envelopeTrusted =
-    receipt.spfVerdict?.status === 'PASS' &&
-    isString(envelopeSender) &&
-    trustedSenders.some((rule) => matchesSenderRule(envelopeSender, rule))
-  const fromTrusted =
-    receipt.dmarcVerdict?.status === 'PASS' &&
-    isString(fromAddress) &&
-    trustedSenders.some((rule) => matchesSenderRule(fromAddress, rule))
-  return envelopeTrusted || fromTrusted
-}
+): boolean =>
+  getVerifiedSenders(parsed, receipt, envelopeSender).some((address) =>
+    trustedSenders.some((rule) => matchesSenderRule(address, rule)),
+  )
+
+// Recorded with the email so emails-email-api can later say why it was filed where it was, and what other settings would
+// have done. It is the same for every account, so it never contains an outcome that depends on settings.
+export const getSpamResult = (
+  parsed: ParsedMail,
+  receipt: SESReceipt,
+  envelopeSender: string,
+  recipientDomains: string[],
+): SpamResult => ({
+  ...scoreSignals(getScoringContext(parsed, receipt, recipientDomains)),
+  ...(isSesFail(receipt) && { sesFail: true }),
+  verifiedSenders: getVerifiedSenders(parsed, receipt, envelopeSender),
+})
 
 export const classifyEmail = (
   parsed: ParsedMail,
@@ -415,30 +450,18 @@ export const classifyEmail = (
     return { isSpam: true, ruleIds: ['ses-fail'], score: 0 }
   }
 
-  const trustedSenders = stringList(settings?.trustedSenders)
-  if (isTrustedSender(parsed, receipt, envelopeSender, trustedSenders)) {
+  // Before any scoring, so a scoring failure cannot affect mail from a trusted sender
+  if (isTrustedSender(parsed, receipt, envelopeSender, stringList(settings?.trustedSenders))) {
     return { isSpam: false, ruleIds: ['trusted'], score: 0 }
   }
 
-  const subject = (isString(parsed.subject) ? parsed.subject : '').slice(0, MAX_SUBJECT_LENGTH)
-  const bodyParts = getBodyParts(parsed)
-  // The subject and each body part are matched separately so a phrase never spans two of them
-  const matchers = [subject, ...bodyParts].map((part) => createPhraseMatcher(toWords(part)))
-  const matchesPhrase = (phraseWords: string[]): boolean => matchers.some((matches) => matches(phraseWords))
-  if (stringList(settings?.blockPhrases).map(toWords).some(matchesPhrase)) {
+  const context = getScoringContext(parsed, receipt, recipientDomains)
+  if (stringList(settings?.blockPhrases).map(toWords).some(context.matchesPhrase)) {
     return { isSpam: true, ruleIds: ['phrase'], score: 0 }
   }
 
-  // Blank lines between parts: no word, domain or single-line signal pattern can join across them
-  const text = [subject, ...bodyParts].join('\n\n')
-  const { ruleIds, score } = scoreSignals({
-    matchesPhrase,
-    parsed,
-    receipt,
-    recipientDomains: stringList(recipientDomains),
-    signalText: text.normalize('NFKC').replace(FORMAT_CHARACTERS, ''),
-    subject,
-    text,
-  })
-  return { isSpam: isCaughtBySettings({ ruleIds, score }, settings), ruleIds, score }
+  const { ruleIds, score } = scoreSignals(context)
+  const isSpam = isCaughtBySettings({ ruleIds, score }, settings)
+  const isCaughtByRuleAlone = isSpam && score < getThreshold(settings?.sensitivity)
+  return { isSpam, ruleIds: isCaughtByRuleAlone ? [...ruleIds, SUSPICIOUS_SENDER_RULE_ID] : ruleIds, score }
 }

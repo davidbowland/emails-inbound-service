@@ -153,6 +153,23 @@ describe('emails', () => {
       )
     })
 
+    it('should send the spam result when there is one', async () => {
+      const spamResult = { ruleIds: ['dmarc-fail'], score: 2, verifiedSenders: ['a@person.email'] }
+
+      await registerReceivedEmail(address, messageId, parsedContents, 'inbox', spamResult)
+
+      expect(mockPut).toHaveBeenCalledWith(
+        '/accounts/account1/emails/received/message-id',
+        expect.objectContaining({ spamResult }),
+      )
+    })
+
+    it('should leave the spam result out of the body when there is none', async () => {
+      await registerReceivedEmail(address, messageId, parsedContents, 'inbox')
+
+      expect(mockPut.mock.calls[0][1]).not.toHaveProperty('spamResult')
+    })
+
     it('should filter out attachments with missing filename and log warning', async () => {
       const parsedContentsWithMissingFilename = {
         ...parsedContents,

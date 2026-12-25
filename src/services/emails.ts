@@ -9,6 +9,7 @@ import {
   EmailReceived,
   ParsedEmailAddress,
   ParsedMail,
+  SpamResult,
 } from '../types'
 import { logWarn, xrayCaptureHttps } from '../utils/logging'
 import { getParameter, memoized } from './ssm'
@@ -53,6 +54,7 @@ const convertParsedMailToReceivedEmail = (
   parsedMail: ParsedMail,
   address: string,
   folder: EmailFolder,
+  spamResult?: SpamResult,
 ): EmailReceived => {
   const cc = extractAddresses(parsedMail.cc)
   const to = extractAddresses(parsedMail.to)
@@ -77,6 +79,7 @@ const convertParsedMailToReceivedEmail = (
     cc,
     folder,
     from: parsedMail.from?.text ?? 'unknown',
+    ...(spamResult && { spamResult }),
     subject: parsedMail.subject ?? '',
     timestamp: (parsedMail.date ?? new Date()).getTime(),
     // The API requires at least one addressee; bcc-only mail parses to an empty "to", so keep the SES recipient
@@ -90,12 +93,13 @@ export const registerReceivedEmail = (
   messageId: string,
   parsedMail: ParsedMail,
   folder: EmailFolder,
+  spamResult?: SpamResult,
 ): Promise<AxiosResponse> =>
   api.put(
     `/accounts/${encodeURIComponent(extractAccountFromAddress(address))}/emails/received/${encodeURIComponent(
       messageId,
     )}`,
-    convertParsedMailToReceivedEmail(parsedMail, address, folder),
+    convertParsedMailToReceivedEmail(parsedMail, address, folder, spamResult),
   )
 
 /* Bounces */

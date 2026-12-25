@@ -5,7 +5,7 @@ import { shouldBounceSender } from '../utils/bounce'
 import { forwardEmail } from '../utils/forwarding'
 import { log, logWarn } from '../utils/logging'
 import { convertParsedContentsToEmail, getParsedMail } from '../utils/parser'
-import { classifyEmail, DEFAULT_SPAM_FILTER, SpamClassification } from '../utils/spam-score'
+import { classifyEmail, DEFAULT_SPAM_FILTER, getSpamResult, SpamClassification } from '../utils/spam-score'
 import {
   bounceReceivedEmail,
   extractAccountFromAddress,
@@ -66,6 +66,23 @@ const classifyOrSpam = (
   } catch (error: any) {
     logWarn('Spam classification failed', { accountId, error: error?.name, messageId })
     return { isSpam: true, ruleIds: ['classifier-error'], score: 0 }
+  }
+}
+
+// Recording the result must never affect filing, so on a failure the mail is registered without one. The value is the
+// optional last argument of registerReceivedEmail: empty when there is no result.
+const getSpamResultArgs = (
+  messageId: string,
+  parsedMail: ParsedMail,
+  receipt: SESReceipt,
+  envelopeSender: string,
+): [ReturnType<typeof getSpamResult>?] => {
+  try {
+    const spamResult = getSpamResult(parsedMail, receipt, envelopeSender, getRecipientDomains(receipt.recipients))
+    return spamResult ? [spamResult] : []
+  } catch (error: any) {
+    logWarn('Unable to compute spam result', { error: error?.name, messageId })
+    return []
   }
 }
 
@@ -143,11 +160,15 @@ export const processReceivedEmail = async (
   const { forwardTargets, bouncedRecipients, notifyAccounts, spamRecipients, validRecipients } =
     await processRecipients(messageId, receipt, envelopeSender, parsedMail, sesFail)
 
+  // Once per message: the result does not depend on the account
+  const spamResultArgs = getSpamResultArgs(messageId, parsedMail, receipt, envelopeSender)
+
   const attachments = await uploadAttachments(messageId, parsedMail.attachments)
 
   for (const recipient of validRecipients) {
     const accountId = extractAccountFromAddress(recipient)
-    await registerReceivedEmail(recipient, messageId, parsedMail, spamRecipients.has(recipient) ? 'spam' : 'inbox')
+    const folder = spamRecipients.has(recipient) ? 'spam' : 'inbox'
+    await registerReceivedEmail(recipient, messageId, parsedMail, folder, ...spamResultArgs)
     await copyS3Object(`inbound/${messageId}`, `received/${accountId}/${messageId}`)
     await copyAttachmentsToAccount(accountId, messageId, parsedMail.attachments)
   }
@@ -181,7 +202,7 @@ export const processReceivedEmail = async (
   for (const address of bouncedRecipients) {
     const accountId = extractAccountFromAddress(address)
     log('Bouncing email', { accountId, messageId })
-    await registerReceivedEmail(address, messageId, parsedMail, 'inbox')
+    await registerReceivedEmail(address, messageId, parsedMail, 'inbox', ...spamResultArgs)
     await bounceReceivedEmail(address, messageId)
   }
 

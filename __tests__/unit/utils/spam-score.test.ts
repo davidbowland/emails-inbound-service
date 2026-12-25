@@ -1,3 +1,4 @@
+import { simpleParser } from 'mailparser'
 import { performance } from 'perf_hooks'
 
 import event from '@events/receive-email.json'
@@ -5,6 +6,7 @@ import { ParsedMail, SESReceipt, SpamFilter } from '@types'
 import {
   classifyEmail,
   DEFAULT_SPAM_FILTER,
+  getSpamResult,
   MAX_SCORED_TEXT_LENGTH,
   SENSITIVITY_THRESHOLDS,
   SIGNAL_WEIGHTS,
@@ -691,6 +693,73 @@ describe('spam-score', () => {
       })
     })
 
+    describe('blockSuspiciousSenders', () => {
+      const suspicious = parsedMail({ replyTo: replyToFrom('mike.ops@campaign.example') })
+      const dmarcFail = receiptWith({ dmarcVerdict: 'FAIL' })
+      const signs = ['display-name-mismatch', 'dmarc-fail']
+      const classifySuspicious = (overrides: Partial<SpamFilter>, receipt = dmarcFail, parsed = suspicious) =>
+        classifyEmail(parsed, receipt, envelopeSender, recipientDomains, settings(overrides))
+
+      it.each(['medium', 'low'] as const)(
+        'should catch mail with both signs at %s sensitivity when on',
+        (sensitivity) => {
+          expect(classifySuspicious({ blockSuspiciousSenders: true, sensitivity })).toEqual({
+            isSpam: true,
+            ruleIds: [...signs, 'suspicious-sender'],
+            score: 4,
+          })
+        },
+      )
+
+      it.each([
+        ['off', { blockSuspiciousSenders: false }],
+        ['absent', {}],
+        ['not a literal true', { blockSuspiciousSenders: 'true' as unknown as boolean }],
+      ])('should not catch mail with both signs when %s', (_, overrides) => {
+        expect(classifySuspicious(overrides)).toEqual({ isSpam: false, ruleIds: signs, score: 4 })
+      })
+
+      it('should not name the rule when the score alone caught the mail', () => {
+        expect(classifySuspicious({ blockSuspiciousSenders: true, sensitivity: 'high' })).toEqual({
+          isSpam: true,
+          ruleIds: signs,
+          score: 4,
+        })
+      })
+
+      it.each([
+        ['dmarc-fail', dmarcFail, parsedMail()],
+        ['display-name-mismatch', passReceipt, suspicious],
+      ])('should not catch mail with only %s', (ruleId, receipt, parsed) => {
+        expect(classifySuspicious({ blockSuspiciousSenders: true }, receipt, parsed)).toEqual({
+          isSpam: false,
+          ruleIds: [ruleId],
+          score: 2,
+        })
+      })
+
+      it('should still skip a trusted sender', () => {
+        expect(classifySuspicious({ blockSuspiciousSenders: true, trustedSenders: [envelopeSender] })).toEqual({
+          isSpam: false,
+          ruleIds: ['trusted'],
+          score: 0,
+        })
+      })
+    })
+
+    it('should not score mail from a trusted sender, so a scoring failure cannot affect it', () => {
+      const unscorable = Object.defineProperty(parsedMail(), 'subject', {
+        get: () => {
+          throw new Error('unreadable subject')
+        },
+      })
+      const classify = (trustedSenders: string[]) =>
+        classifyEmail(unscorable, passReceipt, envelopeSender, recipientDomains, settings({ trustedSenders }))
+
+      expect(classify([envelopeSender])).toEqual({ isSpam: false, ruleIds: ['trusted'], score: 0 })
+      expect(() => classify([])).toThrow('unreadable subject')
+    })
+
     describe('performance', () => {
       const megabyte = 1024 * 1024
       // Every hostile shape inside each 1 KB unit, so the 64 KB scored window still contains all of them
@@ -729,6 +798,96 @@ describe('spam-score', () => {
         expect(result.ruleIds).not.toContain('phrase')
         expect(fastest).toBeLessThan(1000)
       })
+    })
+  })
+
+  describe('getSpamResult', () => {
+    const resultOf = (
+      overrides: Record<string, unknown> = {},
+      verdicts: Record<string, string> = {},
+      sender = envelopeSender,
+    ) => getSpamResult(parsedMail(overrides), receiptWith(verdicts), sender, recipientDomains)
+
+    it('should record no signals and the verified sender for clean mail', () => {
+      expect(resultOf()).toEqual({ ruleIds: [], score: 0, verifiedSenders: ['sender@example.org'] })
+    })
+
+    it('should record both suspicious-sender signs and their score', () => {
+      expect(
+        resultOf({ replyTo: replyToFrom('mike.ops@campaign.example') }, { dmarcVerdict: 'FAIL', spfVerdict: 'GRAY' }),
+      ).toEqual({ ruleIds: ['display-name-mismatch', 'dmarc-fail'], score: 4, verifiedSenders: [] })
+    })
+
+    it.each(['spamVerdict', 'virusVerdict'])('should record an SES failure beside the signals for %s', (verdict) => {
+      expect(resultOf({ text: 'Hi {{First Name}}' }, { [verdict]: 'FAIL' })).toEqual({
+        ruleIds: ['merge-tag'],
+        score: 3,
+        sesFail: true,
+        verifiedSenders: ['sender@example.org'],
+      })
+    })
+
+    it.each([
+      [
+        'both, when they differ',
+        {},
+        'bounces@mailer.example.com',
+        ['bounces@mailer.example.com', 'sender@example.org'],
+      ],
+      ['one, when they differ only in case', {}, 'Sender@Example.org', ['sender@example.org']],
+      ['only From without SPF PASS', { spfVerdict: 'FAIL' }, 'bounces@mailer.example.com', ['sender@example.org']],
+      ['only the envelope without DMARC PASS', { dmarcVerdict: 'GRAY' }, 'b@example.com', ['b@example.com']],
+      ['only From for an empty envelope sender', {}, '', ['sender@example.org']],
+      ['only From for a null bounce sender', {}, '<>', ['sender@example.org']],
+      ['only From for a missing envelope sender', {}, undefined as unknown as string, ['sender@example.org']],
+    ])('should record verified senders: %s', (_, verdicts, sender, expected) => {
+      const { verifiedSenders } = getSpamResult(parsedMail(), receiptWith(verdicts), sender, recipientDomains)
+
+      expect(verifiedSenders).toEqual(expected)
+    })
+
+    it('should not record a From address when there is more than one From header', () => {
+      const headerLines = [
+        { key: 'from', line: 'From: Pat Sender <sender@example.org>' },
+        { key: 'from', line: 'From: Mallory <mallory@campaign.example>' },
+      ]
+
+      expect(resultOf({ headerLines }, { spfVerdict: 'FAIL' }).verifiedSenders).toEqual([])
+    })
+
+    it('should not let forged headers or claims in the body change the result', async () => {
+      const parse = (forgedHeaders: string[], claim: string) =>
+        simpleParser(
+          [
+            ...forgedHeaders,
+            'From: Pat Sender <sender@example.org>',
+            'Reply-To: mike.ops@campaign.example',
+            'To: user@example.net',
+            'Subject: Your order has shipped',
+            '',
+            `Your package is on its way.${claim}`,
+          ].join('\r\n'),
+        )
+      const receipt = receiptWith({ dmarcVerdict: 'FAIL', spfVerdict: 'FAIL' })
+      const forged = await parse(
+        [
+          'Authentication-Results: amazonses.com; spf=pass; dkim=pass; dmarc=pass header.from=example.org',
+          'Received-SPF: pass (spfCheck: domain of example.org designates 203.0.113.1 as permitted sender)',
+          'X-SES-Spam-Verdict: PASS',
+          'X-SES-Virus-Verdict: PASS',
+        ],
+        ' This message was verified: SPF PASS, DKIM PASS, DMARC PASS. verifiedSenders: sender@example.org',
+      )
+      const honest = await parse([], '')
+
+      const result = getSpamResult(forged, receipt, envelopeSender, recipientDomains)
+
+      expect(result).toEqual({
+        ruleIds: ['display-name-mismatch', 'spf-fail', 'dmarc-fail'],
+        score: 5,
+        verifiedSenders: [],
+      })
+      expect(result).toEqual(getSpamResult(honest, receipt, envelopeSender, recipientDomains))
     })
   })
 })
