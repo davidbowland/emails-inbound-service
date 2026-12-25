@@ -29,7 +29,8 @@ const encodeMetadataText = (text: string, maxLength: number): string => {
 const getAttachmentMetadata = (attachment: ParsedAttachment): StringObject => ({
   checksum: attachment.checksum,
   contentDisposition: encodeMetadataText(attachment.contentDisposition ?? 'application/octet-stream', MAX_TEXT_LENGTH),
-  contentType: encodeMetadataText(attachment.contentType, MAX_TEXT_LENGTH),
+  // mailparser gives false, not a string, for an empty Content-Type header
+  contentType: encodeMetadataText(attachment.contentType || 'application/octet-stream', MAX_TEXT_LENGTH),
   encoding: 'uri',
   filename: encodeMetadataText(attachment.filename ?? 'unnamed', MAX_FILENAME_LENGTH),
   headers: encodeMetadataText(JSON.stringify(attachment.headers), MAX_TEXT_LENGTH),

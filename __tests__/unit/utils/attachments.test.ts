@@ -172,6 +172,20 @@ describe('attachments', () => {
       )
     })
 
+    it('should store an attachment whose Content-Type header is empty', async () => {
+      // mailparser parses an empty Content-Type to false, although its type says string
+      const untyped = { ...attachment, contentType: false } as unknown as ParsedAttachment
+
+      const result = await uploadAttachments(messageId, [untyped])
+
+      expect(result).toEqual([{ ...untyped, content: uploadedAttachment.content }])
+      expect(s3.putS3Object).toHaveBeenCalledWith(
+        uploadedAttachment.content,
+        'A big file',
+        expect.objectContaining({ contentType: 'application%2Foctet-stream' }),
+      )
+    })
+
     it('should stay within the S3 metadata limit when every text field is long', async () => {
       const long = '🎉'.repeat(2000)
 
