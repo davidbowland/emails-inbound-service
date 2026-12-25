@@ -17,7 +17,7 @@ export const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3
 // Added to a classification's rule ids when only the opt-in blockSuspiciousSenders rule caught the mail
 const SUSPICIOUS_SENDER_RULE_ID = 'suspicious-sender'
 // The two signs the opt-in blockSuspiciousSenders rule needs together
-export const SUSPICIOUS_SENDER_SIGNS: string[] = ['display-name-mismatch', 'dmarc-fail']
+const SUSPICIOUS_SENDER_SIGNS: string[] = ['display-name-mismatch', 'dmarc-fail']
 
 export const SIGNAL_WEIGHTS = {
   'dkim-fail': 1,
@@ -36,8 +36,8 @@ export const SIGNAL_WEIGHTS = {
 
 export type SignalId = keyof typeof SIGNAL_WEIGHTS
 
-// ReDoS guard: every input is capped before any processing except HTML's linear long-markup pass (AC-048), and every pattern below is fixed with bounded
-// quantifiers only.
+// ReDoS guard: every input is capped before any processing except HTML's linear long-markup pass (AC-048), and every
+// pattern below is fixed with bounded quantifiers only.
 export const MAX_SCORED_TEXT_LENGTH = 65_536
 const MAX_SUBJECT_LENGTH = 1_024
 const MAX_DISPLAY_NAME_LENGTH = 1_024
@@ -48,8 +48,8 @@ const FORMAT_CHARACTERS = /\p{Cf}/gu
 const ZERO_WIDTH_RUN = /([\u200B\u200C\u2060\uFEFF\u200D]{1,64})/
 
 const HTML_TAG = /<[^<>]{0,2048}>/g
-// Long markup (see dropLongMarkup): a tag longer than HTML_TAG can match, such as an <img> holding an inlined image as a
-// data: URI, and a base64 payload left outside a matched tag by a ">" inside an attribute
+// Long markup (see dropLongMarkup): a tag longer than HTML_TAG can match, such as an <img> holding an inlined image as
+// a data: URI, and a base64 payload left outside a matched tag by a ">" inside an attribute
 const MAX_TAG_LENGTH = 2_048
 const MIN_BASE64_LENGTH = 1_024
 const LONG_MARKUP_START = /;base64,|<\/?[a-z][a-z0-9]{0,31}(?![a-z0-9])/gi
@@ -202,16 +202,16 @@ const htmlToText = (html: string): string =>
 
 const isString = (value: unknown): value is string => typeof value === 'string'
 
-// The index of the first match at or after `from`, or the end of the text. Each pattern is a single character class, so a
-// search never backtracks, however long the text.
+// The index of the first match at or after `from`, or the end of the text. Each pattern is a single character class, so
+// a search never backtracks, however long the text.
 const findFrom = (pattern: RegExp, text: string, from: number): number =>
   Object.assign(new RegExp(pattern), { lastIndex: from }).exec(text)?.index ?? text.length
 
-// Runs before the 64 KB cut, so an inlined image cannot use up the text that is read. A long tag keeps only its name, so
-// a long <style ...> still hides its block, but a longer name such as <style-x ...> is not kept, since it hides nothing. A
-// tag that never closes loses the rest, as in a browser. Other HTML is
-// unchanged. Scans stop at the next tag or once enough is kept, so time is linear and no more than needed is read. No
-// regex runs across the markup itself: one that did would overflow the stack on an image of a few megabytes.
+// Runs before the 64 KB cut, so an inlined image cannot use up the text that is read. A long tag keeps only its name,
+// so a long <style ...> still hides its block, but a longer name such as <style-x ...> is not kept, since it hides
+// nothing. A tag that never closes loses the rest, as in a browser. Other HTML is unchanged. Scans stop at the next tag
+// or once enough is kept, so time is linear and no more than needed is read. No regex runs across the markup itself:
+// one that did would overflow the stack on an image of a few megabytes.
 const dropLongMarkup = (html: string): string => {
   const kept: string[] = []
   let keptLength = 0
@@ -256,9 +256,9 @@ const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.f
 const getThreshold = (sensitivity: unknown): number =>
   sensitivity === 'low' || sensitivity === 'high' ? SENSITIVITY_THRESHOLDS[sensitivity] : SENSITIVITY_THRESHOLDS.medium
 
-// The settings' part of the decision: the score reaches the sensitivity's threshold, or the owner's opt-in rule is on and
-// both suspicious-sender signs fired. emails-email-api keeps an identical copy in
-// src/utils/spam-result.ts; the settingsDecisions vectors in spam-body-vectors.json pin both.
+// The settings' part of the decision: the score reaches the sensitivity's threshold, or the owner's opt-in rule is on
+// and both suspicious-sender signs fired. emails-email-api keeps an identical copy in src/utils/spam-result.ts; the
+// settingsDecisions vectors in spam-body-vectors.json pin both.
 export const isCaughtBySettings = (
   { ruleIds, score }: { ruleIds: string[]; score: number },
   settings: SpamFilter | undefined,
@@ -429,8 +429,8 @@ const isTrustedSender = (
     trustedSenders.some((rule) => matchesSenderRule(address, rule)),
   )
 
-// Recorded with the email so emails-email-api can later say why it was filed where it was, and what other settings would
-// have done. It is the same for every account, so it never contains an outcome that depends on settings.
+// Recorded with the email so emails-email-api can later say why it was filed where it was, and what other settings
+// would have done. It is the same for every account, so it never contains an outcome that depends on settings.
 export const getSpamResult = (
   parsed: ParsedMail,
   receipt: SESReceipt,

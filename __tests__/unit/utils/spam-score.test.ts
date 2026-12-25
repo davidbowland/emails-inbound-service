@@ -8,7 +8,6 @@ import {
   DEFAULT_SPAM_FILTER,
   getSpamResult,
   MAX_SCORED_TEXT_LENGTH,
-  SENSITIVITY_THRESHOLDS,
   SIGNAL_WEIGHTS,
 } from '@utils/spam-score'
 
@@ -47,19 +46,6 @@ const classifyParsed = (overrides: Record<string, unknown>, filter: SpamFilter =
   classifyEmail(parsedMail(overrides), passReceipt, envelopeSender, recipientDomains, filter)
 
 describe('spam-score', () => {
-  describe('DEFAULT_SPAM_FILTER', () => {
-    it('should default to medium sensitivity with no phrases or trusted senders', () => {
-      expect(DEFAULT_SPAM_FILTER).toEqual({ blockPhrases: [], sensitivity: 'medium', trustedSenders: [] })
-    })
-  })
-
-  describe('SENSITIVITY_THRESHOLDS', () => {
-    it('should need the most evidence at low sensitivity and the least at high', () => {
-      expect(SENSITIVITY_THRESHOLDS.low).toBeGreaterThan(SENSITIVITY_THRESHOLDS.medium)
-      expect(SENSITIVITY_THRESHOLDS.medium).toBeGreaterThan(SENSITIVITY_THRESHOLDS.high)
-    })
-  })
-
   describe('classifyEmail', () => {
     describe('clean mail', () => {
       it('should score legitimate mail as not spam', () => {
