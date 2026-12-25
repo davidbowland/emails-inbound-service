@@ -66,10 +66,12 @@ const createMessage = (...attachments: string[][]): string =>
     '',
   ].join('\r\n')
 
-const receiveMessage = async (message: string, s3Failures: Record<string, any> = {}): Promise<void> => {
+type S3Responses = Record<string, (command: { Key: string }) => Promise<unknown>>
+
+const receiveMessage = async (message: string, s3Failures: S3Responses = {}): Promise<void> => {
   const succeed = async () => ({ Body: message })
-  const responses = { copy: succeed, delete: succeed, get: succeed, put: succeed, ...s3Failures }
-  mockSend.mockImplementation((command: { operation: keyof typeof responses }) => responses[command.operation](command))
+  const responses: S3Responses = { copy: succeed, delete: succeed, get: succeed, put: succeed, ...s3Failures }
+  mockSend.mockImplementation((command: { Key: string; operation: string }) => responses[command.operation](command))
   await handleIncomingEmail(event)
 }
 
@@ -182,19 +184,19 @@ describe('odd attachments', () => {
 
     // The first copy and the first delete are of the raw message, whose key holds no attachment id
     it.each([
-      ['nothing fails', {}, undefined],
-      ['uploads fail', { put: rejectWithKey }, 'Unable to upload attachment'],
+      ['nothing fails', {}, []],
+      ['uploads fail', { put: rejectWithKey }, ['Unable to upload attachment']],
       [
         'copies fail',
         { copy: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
-        'Unable to copy attachment for forwarding',
+        ['Unable to copy attachment to account', 'Unable to copy attachment for forwarding'],
       ],
       [
         'deletes fail',
         { delete: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
-        'Unable to delete attachment',
+        ['Unable to delete attachment'],
       ],
-    ])('should log no attachment id when %s', async (_, s3Failures, expectedError) => {
+    ])('should log no attachment id when %s', async (_, s3Failures, expectedErrors) => {
       await receiveMessage(message, s3Failures)
 
       const { log, logError, logWarn } = jest.mocked(logging)
@@ -202,7 +204,7 @@ describe('odd attachments', () => {
       expect(logged).not.toContain(slashCid)
       expect(logged).not.toContain(slashCidDigest)
       expect(logged).not.toContain('private-')
-      expect(logError.mock.calls.at(-1)?.[0]).toEqual(expectedError)
+      expect([...new Set(logError.mock.calls.map(([message]) => message))]).toEqual(expectedErrors)
     })
 
     it('should identify the email and size when uploading and when leaving out an attachment with no filename', async () => {
