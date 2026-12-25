@@ -1,6 +1,9 @@
+import { inspect } from 'util'
+
 import eventJson from '@events/receive-email.json'
 import { handleIncomingEmail } from '@handlers/incoming-email'
 import { SESEvent } from '@types'
+import * as logging from '@utils/logging'
 
 // Runs a raw message through the real code, mailparser included. Only the network clients are replaced.
 const mockGet = jest.fn()
@@ -63,9 +66,16 @@ const createMessage = (...attachments: string[][]): string =>
     '',
   ].join('\r\n')
 
-const receiveMessage = async (message: string): Promise<void> => {
-  mockSend.mockResolvedValueOnce({ Body: message })
+const receiveMessage = async (message: string, s3Failures: Record<string, any> = {}): Promise<void> => {
+  const succeed = async () => ({ Body: message })
+  const responses = { copy: succeed, delete: succeed, get: succeed, put: succeed, ...s3Failures }
+  mockSend.mockImplementation((command: { operation: keyof typeof responses }) => responses[command.operation](command))
   await handleIncomingEmail(event)
+}
+
+// Like S3's own errors, the message names the key
+const rejectWithKey = async ({ Key }: { Key: string }): Promise<never> => {
+  throw Object.assign(new Error(`Access denied to ${Key}`), { name: 'AccessDenied' })
 }
 
 const s3Keys = (operation: string, prefix: string): string[] =>
@@ -79,7 +89,6 @@ describe('odd attachments', () => {
     mockGet.mockResolvedValue({ data: { bounceSenders: [], forwardTargets: ['forward@example.com'] } })
     mockPost.mockResolvedValue({ status: 204 })
     mockPut.mockResolvedValue({ status: 204 })
-    mockSend.mockResolvedValue({})
   })
 
   it.each([
@@ -151,5 +160,64 @@ describe('odd attachments', () => {
       `received/johndoe/${messageId}/${attachments[0].id}`,
     ])
     expect(attachments[0].id).toEqual(slashCidDigest)
+  })
+
+  describe('logging', () => {
+    const plainAttachment = [
+      'Content-Type: text/plain',
+      'Content-Disposition: attachment; filename="plain.txt"',
+      'Content-ID: <private-plain>',
+      '',
+      'hello',
+    ]
+    const namelessAttachment = [
+      'Content-Type: text/plain',
+      'Content-Disposition: attachment',
+      'Content-ID: <private-nameless>',
+      'Content-Transfer-Encoding: base64',
+      '',
+      'aGVsbG8=',
+    ]
+    const message = createMessage(slashAttachment, plainAttachment, namelessAttachment)
+
+    // The first copy and the first delete are of the raw message, whose key holds no attachment id
+    it.each([
+      ['nothing fails', {}, undefined],
+      ['uploads fail', { put: rejectWithKey }, 'Unable to upload attachment'],
+      [
+        'copies fail',
+        { copy: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
+        'Unable to copy attachment for forwarding',
+      ],
+      [
+        'deletes fail',
+        { delete: jest.fn(rejectWithKey).mockResolvedValueOnce({} as never) },
+        'Unable to delete attachment',
+      ],
+    ])('should log no attachment id when %s', async (_, s3Failures, expectedError) => {
+      await receiveMessage(message, s3Failures)
+
+      const { log, logError, logWarn } = jest.mocked(logging)
+      const logged = inspect([log.mock.calls, logError.mock.calls, logWarn.mock.calls], { depth: null })
+      expect(logged).not.toContain(slashCid)
+      expect(logged).not.toContain(slashCidDigest)
+      expect(logged).not.toContain('private-')
+      expect(logError.mock.calls.at(-1)?.[0]).toEqual(expectedError)
+    })
+
+    it('should identify the email and size when uploading and when leaving out an attachment with no filename', async () => {
+      await receiveMessage(createMessage(namelessAttachment))
+
+      expect(logging.log).toHaveBeenCalledWith('Uploading attachment', {
+        contentType: 'text/plain',
+        messageId,
+        size: 5,
+      })
+      expect(logging.logWarn).toHaveBeenCalledWith('Attachment filtered out due to missing or empty filename', {
+        messageId,
+        size: 5,
+        type: 'text/plain',
+      })
+    })
   })
 })

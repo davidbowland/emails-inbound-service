@@ -39,7 +39,7 @@ export const putS3Object = async (
   metadata: StringObject = {},
 ): Promise<PutObjectOutput> => {
   const bodySize = Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body, 'utf8')
-  log('Uploading to S3', { key, size: bodySize })
+  log('Uploading to S3', { size: bodySize })
 
   const command = new PutObjectCommand({ Body: body, Bucket: emailBucket, Key: key, Metadata: metadata })
   return s3.send(command)

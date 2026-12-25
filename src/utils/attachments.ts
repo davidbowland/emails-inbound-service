@@ -80,7 +80,7 @@ export const uploadAttachments = async (
 ): Promise<UploadedAttachment[]> => {
   const uploads = attachments.map(async (attachment): Promise<UploadedAttachment[]> => {
     const s3Key = `inbound/${messageId}/${getAttachmentId(attachment)}`
-    log('Uploading attachment', { contentType: attachment.contentType, size: attachment.size })
+    log('Uploading attachment', { contentType: attachment.contentType, messageId, size: attachment.size })
     try {
       await putS3Object(s3Key, attachment.content, getAttachmentMetadata(attachment))
       return [{ ...attachment, content: s3Key }]

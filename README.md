@@ -132,6 +132,9 @@ is still registered, stored, notified and forwarded. A forward leaves out an att
 not be copied for it. The attachment stays listed on the registered email, and the raw message in `received/` still
 contains it.
 
+When processing ends, each attachment is deleted from `inbound/`. A delete that fails is logged as an error, and the
+others still run. Logs identify an attachment by message id and size, never by its id or `cid`, which the sender chooses.
+
 ## Developing Locally
 
 ### Unit Tests

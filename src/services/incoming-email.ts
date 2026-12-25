@@ -3,7 +3,7 @@ import { Account, ParsedMail, SESReceipt } from '../types'
 import { copyAttachmentsToAccount, uploadAttachments } from '../utils/attachments'
 import { shouldBounceSender } from '../utils/bounce'
 import { forwardEmail } from '../utils/forwarding'
-import { log, logWarn } from '../utils/logging'
+import { log, logError, logWarn } from '../utils/logging'
 import { convertParsedContentsToEmail, getParsedMail } from '../utils/parser'
 import { classifyEmail, DEFAULT_SPAM_FILTER, SpamClassification } from '../utils/spam-score'
 import {
@@ -188,6 +188,12 @@ export const processReceivedEmail = async (
 
   await deleteS3Object(`inbound/${messageId}`)
   for (const attachment of attachments) {
-    await deleteS3Object(attachment.content)
+    try {
+      await deleteS3Object(attachment.content)
+    } catch (error: any) {
+      // A deliberate exception to "only catch expected exceptions": the email is already processed, and one failed
+      // delete must not stop the others. Only the error name is logged -- S3 error messages can contain the key.
+      logError('Unable to delete attachment', { error: error?.name, messageId, size: attachment.size })
+    }
   }
 }
