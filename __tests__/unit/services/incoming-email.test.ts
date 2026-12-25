@@ -39,7 +39,6 @@ describe('incoming-email service', () => {
     const senderEmail = 'sender@example.com'
 
     beforeAll(() => {
-      jest.mocked(attachments).getAttachmentId.mockImplementation((attachment) => attachment.contentId)
       jest.mocked(attachments).uploadAttachments.mockResolvedValue([uploadedAttachment])
       jest.mocked(bounce).shouldBounceSender.mockReturnValue(false)
       // Mirrors the real implementation, which lowercases (src/services/emails.ts)
@@ -72,8 +71,8 @@ describe('incoming-email service', () => {
 
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('e', messageId, [attachment])
-      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('f', messageId, [attachment])
+      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('e', messageId, [uploadedAttachment])
+      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('f', messageId, [uploadedAttachment])
     })
 
     it('should use admin account when recipient account does not exist', async () => {
@@ -87,7 +86,7 @@ describe('incoming-email service', () => {
 
       expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/admin/${messageId}`)
       expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'inbox')
-      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('admin', messageId, [attachment])
+      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('admin', messageId, [uploadedAttachment])
     })
 
     it('should delete inbound S3 objects after processing', async () => {
@@ -96,7 +95,35 @@ describe('incoming-email service', () => {
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
       expect(s3.deleteS3Object).toHaveBeenCalledWith(`inbound/${messageId}`)
-      expect(s3.deleteS3Object).toHaveBeenCalledWith(`inbound/${messageId}/${attachment.contentId}`)
+      expect(s3.deleteS3Object).toHaveBeenCalledWith(uploadedAttachment.content)
+    })
+
+    it('should process the email without an attachment that was not uploaded', async () => {
+      const mailWithLostAttachment = {
+        ...parsedContents,
+        attachments: [{ ...attachment, cid: 'lost' }, attachment],
+      }
+      jest.mocked(parser).getParsedMail.mockResolvedValueOnce(mailWithLostAttachment)
+      jest.mocked(emails).getAccount.mockResolvedValue({ bounceSenders: [], forwardTargets: ['forward@example.com'] })
+
+      await processReceivedEmail(messageId, receiptFor(['e@mail.address']), senderEmail)
+
+      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+        'e@mail.address',
+        messageId,
+        mailWithLostAttachment,
+        'inbox',
+      )
+      expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/e/${messageId}`)
+      expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('e', messageId, [uploadedAttachment])
+      expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('e', messageId)
+      expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward@example.com'], messageId, email, [
+        uploadedAttachment,
+      ])
+      expect(jest.mocked(s3.deleteS3Object).mock.calls).toEqual([
+        [`inbound/${messageId}`],
+        [uploadedAttachment.content],
+      ])
     })
 
     it('should upload attachments', async () => {
@@ -128,7 +155,9 @@ describe('incoming-email service', () => {
 
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-      expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward@example.com'], email, [attachment])
+      expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward@example.com'], messageId, email, [
+        uploadedAttachment,
+      ])
     })
 
     it('should not forward email when no forward targets exist', async () => {
@@ -170,7 +199,9 @@ describe('incoming-email service', () => {
 
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-      expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward2@example.com'], expect.any(Object), [attachment])
+      expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward2@example.com'], messageId, expect.any(Object), [
+        uploadedAttachment,
+      ])
       expect(parser.convertParsedContentsToEmail).toHaveBeenCalledWith(messageId, parsedContents, [
         'e@mail.address',
         'f@mail.address',
@@ -242,7 +273,6 @@ describe('incoming-email service', () => {
           const isolatedParser = await import('@utils/parser')
           const isolatedSpamScore = await import('@utils/spam-score')
           const { processReceivedEmail: isolatedProcess } = await import('@services/incoming-email')
-          jest.mocked(isolatedAttachments).getAttachmentId.mockImplementation((attachment) => attachment.contentId)
           jest.mocked(isolatedAttachments).uploadAttachments.mockResolvedValue([uploadedAttachment])
           jest.mocked(isolatedBounce).shouldBounceSender.mockReturnValue(false)
           jest
@@ -482,7 +512,9 @@ describe('incoming-email service', () => {
         expect(emails.notifyReceivedEmail).toHaveBeenCalledTimes(1)
         expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('f', messageId)
         expect(forwarding.forwardEmail).toHaveBeenCalledTimes(1)
-        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward-f@example.com'], email, [attachment])
+        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward-f@example.com'], messageId, email, [
+          uploadedAttachment,
+        ])
       })
 
       it('should never forward to a target a spam account lists, even when a non-spam account also lists it', async () => {
@@ -496,7 +528,9 @@ describe('incoming-email service', () => {
         await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
         expect(forwarding.forwardEmail).toHaveBeenCalledTimes(1)
-        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['only-f@example.com'], email, [attachment])
+        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['only-f@example.com'], messageId, email, [
+          uploadedAttachment,
+        ])
       })
 
       it('should withhold a shared target regardless of whether the spam account is processed first or last', async () => {
@@ -509,7 +543,9 @@ describe('incoming-email service', () => {
 
         await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['only-e@example.com'], email, [attachment])
+        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['only-e@example.com'], messageId, email, [
+          uploadedAttachment,
+        ])
       })
 
       it('should not forward at all when every target belongs to a spam account', async () => {
@@ -550,7 +586,9 @@ describe('incoming-email service', () => {
         expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[1], messageId, parsedContents, 'inbox')
         expect(emails.notifyReceivedEmail).toHaveBeenCalledTimes(1)
         expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('f', messageId)
-        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward-f@example.com'], email, [attachment])
+        expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward-f@example.com'], messageId, email, [
+          uploadedAttachment,
+        ])
         expect(s3.deleteS3Object).toHaveBeenCalledWith(`inbound/${messageId}`)
       })
 

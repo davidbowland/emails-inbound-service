@@ -120,6 +120,11 @@ when `encoding` is `uri`. Older objects have no `encoding` and hold raw values, 
 S3 limits metadata to 2 KB, so an encoded `filename` is cut to 1024 bytes and the other three to 256 bytes each. The
 full filename is in the registered email and in the raw message.
 
+An attachment that cannot be uploaded or copied never stops the email. The failure is logged as an error and the email
+is still registered, stored, notified and forwarded. A forward leaves out an attachment that was not uploaded or could
+not be copied for it. The attachment stays listed on the registered email, and the raw message in `received/` still
+contains it.
+
 ## Developing Locally
 
 ### Unit Tests

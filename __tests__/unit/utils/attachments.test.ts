@@ -1,12 +1,16 @@
-import { attachment, messageId, parsedContents } from '../__mocks__'
+import { attachment, messageId, uploadedAttachment } from '../__mocks__'
 import * as s3 from '@services/s3'
 import { ParsedAttachment, StringObject } from '@types'
 import { copyAttachmentsToAccount, getAttachmentId, uploadAttachments } from '@utils/attachments'
+import * as logging from '@utils/logging'
 
 jest.mock('@services/s3')
 jest.mock('@utils/logging')
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
+
+// Like S3's SignatureDoesNotMatch, the message echoes the request
+const s3Error = Object.assign(new Error('PUT private-cid private-name.pdf'), { name: 'SignatureDoesNotMatch' })
 
 const uploadedMetadata = async (overrides: Partial<ParsedAttachment>): Promise<StringObject> => {
   await uploadAttachments(messageId, [{ ...attachment, ...overrides }])
@@ -32,12 +36,29 @@ describe('attachments', () => {
     const accountId = 'account-id'
 
     it('should call copyS3Object with attachment', async () => {
-      await copyAttachmentsToAccount(accountId, messageId, parsedContents.attachments)
+      await copyAttachmentsToAccount(accountId, messageId, [uploadedAttachment])
 
       expect(s3.copyS3Object).toHaveBeenCalledWith(
         'inbound/aaaaa-uuuuu-uuuuu-iiiii-ddddd/ytghji87ytgbhj',
         'received/account-id/aaaaa-uuuuu-uuuuu-iiiii-ddddd/ytghji87ytgbhj',
       )
+    })
+
+    it('should copy the remaining attachments and log when one copy fails', async () => {
+      const failing = { ...uploadedAttachment, cid: 'private-cid', content: 'inbound/id/private-cid', size: 12 }
+      jest.mocked(s3).copyS3Object.mockRejectedValueOnce(s3Error)
+
+      await expect(
+        copyAttachmentsToAccount(accountId, messageId, [failing, uploadedAttachment]),
+      ).resolves.toBeUndefined()
+
+      expect(s3.copyS3Object).toHaveBeenCalledWith(
+        uploadedAttachment.content,
+        'received/account-id/aaaaa-uuuuu-uuuuu-iiiii-ddddd/ytghji87ytgbhj',
+      )
+      expect(jest.mocked(logging.logError).mock.calls).toEqual([
+        ['Unable to copy attachment to account', { accountId, error: 'SignatureDoesNotMatch', messageId, size: 12 }],
+      ])
     })
   })
 
@@ -92,6 +113,23 @@ describe('attachments', () => {
           size: '32000',
         },
       )
+    })
+
+    it('should return the other attachments in order and log when one upload fails', async () => {
+      const first = { ...attachment, cid: 'first' }
+      const failing = { ...attachment, cid: 'private-cid', filename: 'private-name.pdf', size: 12 }
+      const last = { ...attachment, cid: 'last' }
+      jest.mocked(s3).putS3Object.mockResolvedValueOnce({}).mockRejectedValueOnce(s3Error)
+
+      const result = await uploadAttachments(messageId, [first, failing, last])
+
+      expect(result).toEqual([
+        { ...first, content: `inbound/${messageId}/first` },
+        { ...last, content: `inbound/${messageId}/last` },
+      ])
+      expect(jest.mocked(logging.logError).mock.calls).toEqual([
+        ['Unable to upload attachment', { error: 'SignatureDoesNotMatch', messageId, size: 12 }],
+      ])
     })
 
     it.each([
