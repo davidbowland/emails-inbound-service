@@ -16,7 +16,9 @@ import { log, xrayCapture } from '../utils/logging'
 const s3 = xrayCapture(new S3Client({ apiVersion: '2006-03-01' }))
 
 export const copyS3Object = async (from: string, to: string): Promise<CopyObjectOutput> => {
-  const command = new CopyObjectCommand({ Bucket: emailBucket, CopySource: `/${emailBucket}/${from}`, Key: to })
+  // CopySource is a header that S3 decodes and the SDK sends as is. The SDK encodes Key itself.
+  const encodedFrom = from.split('/').map(encodeURIComponent).join('/')
+  const command = new CopyObjectCommand({ Bucket: emailBucket, CopySource: `/${emailBucket}/${encodedFrom}`, Key: to })
   return s3.send(command)
 }
 
@@ -37,7 +39,7 @@ export const putS3Object = async (
   metadata: StringObject = {},
 ): Promise<PutObjectOutput> => {
   const bodySize = Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body, 'utf8')
-  log('Uploading to S3', { key, size: bodySize })
+  log('Uploading to S3', { size: bodySize })
 
   const command = new PutObjectCommand({ Body: body, Bucket: emailBucket, Key: key, Metadata: metadata })
   return s3.send(command)

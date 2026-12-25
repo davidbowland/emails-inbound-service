@@ -111,6 +111,33 @@ anywhere else:
 - `scripts/calibrate.ts [recipient domain ...]` — prints only the verdict, score and rule ids as one JSON line.
   Recipient domains come from the arguments, or from `OWNER_DOMAINS` when none are given.
 
+## Attachments
+
+Each attachment is stored in S3 with user metadata. `filename`, `contentType` and `contentDisposition` come from
+the email, so they are percent-encoded and `encoding` is set to `uri`. To read them, use `decodeURIComponent` only
+when `encoding` is `uri`. Older objects have no `encoding` and hold raw values, where a `%` is literal.
+
+S3 limits metadata to 2 KB, so an encoded `filename` is cut to 1024 bytes and the other two to 256 bytes each. The
+full filename is in the registered email and in the raw message. An attachment with no filename is not listed on the
+registered email.
+
+An attachment's id names its S3 objects and is part of its download URL. It is the attachment's `cid`, except:
+
+- when the `cid` is missing or blank, the id is the attachment's checksum
+- when the `cid` contains `/` or `%`, is `.` or `..`, or is longer than 255 bytes, the id is the lowercase hex SHA-256 of the `cid`
+
+`emails-email-api` has a copy of this rule. Change `getAttachmentId` in `src/utils/attachments.ts`,
+`__tests__/unit/attachment-id-vectors.json` and its pinned hash in both repos together.
+
+An attachment that cannot be uploaded or copied never stops the email. The failure is logged as an error and the email
+is still registered, stored, notified and forwarded. A forward leaves out an attachment that was not uploaded or could
+not be copied for it. The attachment stays listed on the registered email, and the raw message in `received/` still
+contains it.
+
+When processing ends, the raw message and each attachment are deleted from `inbound/`. A delete that fails is logged as
+an error, and the others still run. Logs never contain an attachment's id or `cid`, which the sender chooses. Attachment
+errors carry the message id and size.
+
 ## Developing Locally
 
 ### Unit Tests

@@ -32,7 +32,10 @@ export const attachment = {
   size: 32_000,
 } as unknown as ParsedAttachment
 
-export const uploadedAttachment: UploadedAttachment = { ...attachment, content: 'A big file' }
+export const uploadedAttachment: UploadedAttachment = {
+  ...attachment,
+  content: `inbound/${messageId}/ytghji87ytgbhj`,
+}
 
 export const email: Email = {
   attachments: ['ytghji87ytgbhj'],

@@ -1,9 +1,9 @@
 import { defaultAccountId } from '../config'
 import { Account, ParsedMail, SESReceipt } from '../types'
-import { copyAttachmentsToAccount, getAttachmentId, uploadAttachments } from '../utils/attachments'
+import { copyAttachmentsToAccount, uploadAttachments } from '../utils/attachments'
 import { shouldBounceSender } from '../utils/bounce'
 import { forwardEmail } from '../utils/forwarding'
-import { log, logWarn } from '../utils/logging'
+import { log, logError, logWarn } from '../utils/logging'
 import { convertParsedContentsToEmail, getParsedMail } from '../utils/parser'
 import { classifyEmail, DEFAULT_SPAM_FILTER, SpamClassification } from '../utils/spam-score'
 import {
@@ -133,6 +133,16 @@ const processRecipients = async (
   }
 }
 
+const deleteInboundObject = async (key: string, context: { messageId: string; size?: number }): Promise<void> => {
+  try {
+    await deleteS3Object(key)
+  } catch (error: any) {
+    // A deliberate exception to "only catch expected exceptions": the email is already processed, and one failed delete
+    // must not stop the others. Only the error name is logged -- S3 error messages can contain the key.
+    logError('Unable to delete inbound object', { error: error?.name, ...context })
+  }
+}
+
 export const processReceivedEmail = async (
   messageId: string,
   receipt: SESReceipt,
@@ -149,7 +159,7 @@ export const processReceivedEmail = async (
     const accountId = extractAccountFromAddress(recipient)
     await registerReceivedEmail(recipient, messageId, parsedMail, spamRecipients.has(recipient) ? 'spam' : 'inbox')
     await copyS3Object(`inbound/${messageId}`, `received/${accountId}/${messageId}`)
-    await copyAttachmentsToAccount(accountId, messageId, parsedMail.attachments)
+    await copyAttachmentsToAccount(accountId, messageId, attachments)
   }
 
   for (const accountId of notifyAccounts) {
@@ -173,6 +183,7 @@ export const processReceivedEmail = async (
     log('Forwarding email', { forwardTargets: targetArray.length, messageId })
     await forwardEmail(
       targetArray,
+      messageId,
       convertParsedContentsToEmail(messageId, parsedMail, [...validRecipients]),
       attachments,
     )
@@ -185,8 +196,8 @@ export const processReceivedEmail = async (
     await bounceReceivedEmail(address, messageId)
   }
 
-  await deleteS3Object(`inbound/${messageId}`)
-  for (const attachment of parsedMail.attachments) {
-    await deleteS3Object(`inbound/${messageId}/${getAttachmentId(attachment)}`)
+  await deleteInboundObject(`inbound/${messageId}`, { messageId })
+  for (const attachment of attachments) {
+    await deleteInboundObject(attachment.content, { messageId, size: attachment.size })
   }
 }
