@@ -14,6 +14,9 @@ export const DEFAULT_SPAM_FILTER: SpamFilter = { blockPhrases: [], sensitivity: 
 // Spam when the weighted score reaches the threshold. Low sensitivity needs the most evidence (fewest catches).
 export const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
 
+// The two signs the opt-in blockSuspiciousSenders rule needs together
+export const SUSPICIOUS_SENDER_SIGNS: string[] = ['display-name-mismatch', 'dmarc-fail']
+
 export const SIGNAL_WEIGHTS = {
   'dkim-fail': 1,
   'display-name-mismatch': 2,
@@ -31,7 +34,7 @@ export const SIGNAL_WEIGHTS = {
 
 export type SignalId = keyof typeof SIGNAL_WEIGHTS
 
-// ReDoS guard: every input is capped before any processing (AC-048), and every pattern below is fixed with bounded
+// ReDoS guard: every input is capped before any processing except HTML's linear long-markup pass (AC-048), and every pattern below is fixed with bounded
 // quantifiers only.
 export const MAX_SCORED_TEXT_LENGTH = 65_536
 const MAX_SUBJECT_LENGTH = 1_024
@@ -43,6 +46,13 @@ const FORMAT_CHARACTERS = /\p{Cf}/gu
 const ZERO_WIDTH_RUN = /([\u200B\u200C\u2060\uFEFF\u200D]{1,64})/
 
 const HTML_TAG = /<[^<>]{0,2048}>/g
+// Long markup (see dropLongMarkup): a tag longer than HTML_TAG can match, such as an <img> holding an inlined image as a
+// data: URI, and a base64 payload left outside a matched tag by a ">" inside an attribute
+const MAX_TAG_LENGTH = 2_048
+const MIN_BASE64_LENGTH = 1_024
+const LONG_MARKUP_START = /;base64,|<\/?[a-z][a-z0-9]{0,31}(?![a-z0-9])/gi
+const TAG_END = /[<>]/g
+const BASE64_END = /[^a-z0-9+/=]/gi
 // Opening and closing <script>/<style> tags only; the blocks between them are cut by position, not by a regex
 const HTML_HIDDEN_BLOCK_TAG = /<(\/?)(script|style)\b[^<>]{0,2048}>/gi
 // &amp; is decoded last, on its own, so "&amp;#8203;" stays literal text instead of becoming a zero-width character
@@ -189,20 +199,67 @@ const htmlToText = (html: string): string =>
 
 const isString = (value: unknown): value is string => typeof value === 'string'
 
-// The text part and the HTML part are both scored (AC-048): spam can hide in either. Each raw part is capped at 64 KB
-// before any processing, and the HTML-derived text is capped again.
+// The index of the first match at or after `from`, or the end of the text. Each pattern is a single character class, so a
+// search never backtracks, however long the text.
+const findFrom = (pattern: RegExp, text: string, from: number): number =>
+  Object.assign(new RegExp(pattern), { lastIndex: from }).exec(text)?.index ?? text.length
+
+// Runs before the 64 KB cut, so an inlined image cannot use up the text that is read. A long tag keeps only its name, so
+// a long <style ...> still hides its block; one that never closes loses the rest, as in a browser. Other HTML is
+// unchanged. Scans stop at the next tag or once enough is kept, so time is linear and no more than needed is read. No
+// regex runs across the markup itself: one that did would overflow the stack on an image of a few megabytes.
+const dropLongMarkup = (html: string): string => {
+  const kept: string[] = []
+  let keptLength = 0
+  let position = 0
+  for (const { 0: start, index } of html.matchAll(LONG_MARKUP_START)) {
+    if (keptLength + index - position >= MAX_SCORED_TEXT_LENGTH) {
+      break
+    }
+    if (index >= position) {
+      const isTag = start.startsWith('<')
+      const contentStart = index + start.length
+      const end = findFrom(isTag ? TAG_END : BASE64_END, html, contentStart)
+      const isLong = isTag
+        ? end - index - 1 > MAX_TAG_LENGTH && html.charAt(end) !== '<'
+        : end - contentStart >= MIN_BASE64_LENGTH
+      if (isLong) {
+        const piece = `${html.slice(position, index)}${isTag ? `${start}>` : ''}`
+        kept.push(piece)
+        keptLength += piece.length
+        position = isTag ? end + 1 : end
+      }
+    }
+  }
+  return `${kept.join('')}${html.slice(position, position + MAX_SCORED_TEXT_LENGTH)}`
+}
+
+// The HTML part is capped at 64 KB once long markup is dropped, and the text derived from it is capped again.
+const getHtmlText = (html: unknown): string =>
+  isString(html)
+    ? htmlToText(dropLongMarkup(html).slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
+    : ''
+
+// The text part and the HTML part are both scored (AC-048): spam can hide in either.
 export const getBodyParts = (parsed: ParsedMail): string[] => {
   const text = isString(parsed.text) ? parsed.text.slice(0, MAX_SCORED_TEXT_LENGTH) : ''
-  const html = isString(parsed.html)
-    ? htmlToText(parsed.html.slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
-    : ''
-  return [text, html].filter((part) => part.length > 0)
+  return [text, getHtmlText(parsed.html)].filter((part) => part.length > 0)
 }
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isString) : [])
 
 const getThreshold = (sensitivity: unknown): number =>
   sensitivity === 'low' || sensitivity === 'high' ? SENSITIVITY_THRESHOLDS[sensitivity] : SENSITIVITY_THRESHOLDS.medium
+
+// The settings' part of the decision: the score reaches the sensitivity's threshold, or the owner's opt-in rule is on and
+// both suspicious-sender signs fired. emails-email-api keeps an identical copy in
+// src/utils/spam-result.ts; the settingsDecisions vectors in spam-body-vectors.json pin both.
+export const isCaughtBySettings = (
+  { ruleIds, score }: { ruleIds: string[]; score: number },
+  settings: SpamFilter | undefined,
+): boolean =>
+  score >= getThreshold(settings?.sensitivity) ||
+  (settings?.blockSuspiciousSenders === true && SUSPICIOUS_SENDER_SIGNS.every((id) => ruleIds.includes(id)))
 
 /* Signals */
 
@@ -383,5 +440,5 @@ export const classifyEmail = (
     subject,
     text,
   })
-  return { isSpam: score >= getThreshold(settings?.sensitivity), ruleIds, score }
+  return { isSpam: isCaughtBySettings({ ruleIds, score }, settings), ruleIds, score }
 }

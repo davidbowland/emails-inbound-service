@@ -5,18 +5,24 @@ import { join } from 'path'
 
 import { receipt } from '../__mocks__'
 import vectors from '../spam-body-vectors.json'
-import { ParsedMail } from '@types'
+import { ParsedMail, SpamFilter } from '@types'
 import { matchesSenderRule } from '@utils/bounce'
-import { classifyEmail, getBodyParts } from '@utils/spam-score'
+import { classifyEmail, getBodyParts, isCaughtBySettings } from '@utils/spam-score'
 
 interface RepeatedText {
   repeatChar: string
   repeatCount: number
 }
 
-// A vector string is either literal or a repeated character, which keeps the 64 KB cases out of the file
-const resolveText = (value: string | RepeatedText | undefined): string | undefined =>
-  typeof value === 'object' ? value.repeatChar.repeat(value.repeatCount) : value
+type VectorText = string | RepeatedText | (string | RepeatedText)[]
+
+// A vector string is literal, repeated text, or a list of both to join, which keeps the 64 KB cases out of the file
+const resolveText = (value: VectorText | undefined): string | undefined =>
+  Array.isArray(value)
+    ? value.map(resolveText).join('')
+    : typeof value === 'object'
+      ? value.repeatChar.repeat(value.repeatCount)
+      : value
 
 const part = (type: string, content: string): string =>
   `--b\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${content}\r\n`
@@ -45,7 +51,7 @@ describe('spam-body-vectors', () => {
     const file = readFileSync(join(__dirname, '../spam-body-vectors.json'))
 
     expect(createHash('sha256').update(file).digest('hex')).toEqual(
-      '5ea7abbe933903fd26c6ff5dbd5052b6810fff7fc56920810f7a9ed83627b179',
+      '3c0d1bbcf0f7411489349ff90ee329ae9732ec314b73d4ed471cee28a2538ea7',
     )
   })
 
@@ -63,9 +69,15 @@ describe('spam-body-vectors', () => {
     })
   })
 
+  describe('isCaughtBySettings', () => {
+    it.each(vectors.settingsDecisions)('vector: $note', ({ expected, ruleIds, score, spamFilter }) => {
+      expect(isCaughtBySettings({ ruleIds, score }, spamFilter as unknown as SpamFilter)).toEqual(expected)
+    })
+  })
+
   describe('classifyEmail', () => {
     it.each(vectors.wholeEmail)('vector: $note', async ({ expected, html, phrase, subject, text }) => {
-      const parsed = await simpleParser(rawMessage(subject, text, html))
+      const parsed = await simpleParser(rawMessage(subject, text, resolveText(html)))
 
       const result = classifyEmail(parsed, receipt, 'sender@example.org', [], {
         blockPhrases: [phrase],
