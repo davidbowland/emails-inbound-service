@@ -129,13 +129,13 @@ describe('incoming-email service with the real spam filter', () => {
     )
   })
 
-  it('should record the result of bounced mail', async () => {
+  it('should record no result for bounced mail, which the filter never judged', async () => {
     setup(plainMessage, {}, ['@mailer.example.com'])
 
     await processReceivedEmail(messageId, suspiciousReceipt, envelopeSender)
 
     expect(emails.bounceReceivedEmail).toHaveBeenCalledWith(recipient, messageId)
-    expect(registered().map(({ spamResult }) => spamResult)).toEqual([suspiciousResult, suspiciousResult])
+    expect(registered().map(({ spamResult }) => spamResult)).toEqual([undefined, undefined])
   })
 
   it.each([

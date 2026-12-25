@@ -17,6 +17,7 @@ import { copyS3Object, deleteS3Object } from './s3'
 
 interface RecipientProcessingResult {
   bouncedRecipients: Set<string>
+  classifiedRecipients: Set<string>
   forwardTargets: Set<string>
   // Account ids, not addresses. Two addresses routinely resolve to one account -- two domains, two letter cases,
   // or an unresolvable address falling back to the default -- and a set of addresses dedupes none of those.
@@ -95,6 +96,7 @@ const processRecipients = async (
 ): Promise<RecipientProcessingResult> => {
   const forwardTargets = new Set<string>()
   const bouncedRecipients = new Set<string>()
+  const classifiedRecipients = new Set<string>()
   const notifyAccounts = new Set<string>()
   // Targets of every account that classified this message as spam. They are withheld even when a non-spam account
   // also lists them (AC-002): relaying spam to an address its owner filtered it for costs SES reputation (P-3).
@@ -120,6 +122,7 @@ const processRecipients = async (
     if (!sesFail && shouldBounceSender(envelopeSender, target.account.bounceSenders)) {
       bouncedRecipients.add(recipient)
     } else {
+      classifiedRecipients.add(target.storedAs)
       const { isSpam, ruleIds, score } = classifyOrSpam(
         messageId,
         target.accountId,
@@ -143,6 +146,7 @@ const processRecipients = async (
 
   return {
     bouncedRecipients,
+    classifiedRecipients,
     forwardTargets: new Set([...forwardTargets].filter((forwardTarget) => !spamForwardTargets.has(forwardTarget))),
     notifyAccounts,
     spamRecipients,
@@ -157,10 +161,11 @@ export const processReceivedEmail = async (
 ): Promise<void> => {
   const sesFail = isSesFail(receipt)
   const parsedMail = await getParsedMail(messageId)
-  const { forwardTargets, bouncedRecipients, notifyAccounts, spamRecipients, validRecipients } =
+  const { forwardTargets, bouncedRecipients, classifiedRecipients, notifyAccounts, spamRecipients, validRecipients } =
     await processRecipients(messageId, receipt, envelopeSender, parsedMail, sesFail)
 
-  // Once per message: the result does not depend on the account
+  // Once per message: the result does not depend on the account. Bounced mail is registered without it, since the filter
+  // never judged that mail and the result would explain it wrongly.
   const spamResultArgs = getSpamResultArgs(messageId, parsedMail, receipt, envelopeSender)
 
   const attachments = await uploadAttachments(messageId, parsedMail.attachments)
@@ -168,7 +173,8 @@ export const processReceivedEmail = async (
   for (const recipient of validRecipients) {
     const accountId = extractAccountFromAddress(recipient)
     const folder = spamRecipients.has(recipient) ? 'spam' : 'inbox'
-    await registerReceivedEmail(recipient, messageId, parsedMail, folder, ...spamResultArgs)
+    const resultArgs = classifiedRecipients.has(recipient) ? spamResultArgs : []
+    await registerReceivedEmail(recipient, messageId, parsedMail, folder, ...resultArgs)
     await copyS3Object(`inbound/${messageId}`, `received/${accountId}/${messageId}`)
     await copyAttachmentsToAccount(accountId, messageId, parsedMail.attachments)
   }
@@ -202,7 +208,7 @@ export const processReceivedEmail = async (
   for (const address of bouncedRecipients) {
     const accountId = extractAccountFromAddress(address)
     log('Bouncing email', { accountId, messageId })
-    await registerReceivedEmail(address, messageId, parsedMail, 'inbox', ...spamResultArgs)
+    await registerReceivedEmail(address, messageId, parsedMail, 'inbox')
     await bounceReceivedEmail(address, messageId)
   }
 

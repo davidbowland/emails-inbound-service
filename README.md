@@ -114,7 +114,7 @@ where it was. It is computed once per message and does not depend on any account
   holds addresses, so it is never logged.
 
 Verdicts come only from the SES receipt, never from the message's headers. If the result cannot be computed, a warning
-is logged and the email is registered without one.
+is logged and the email is registered without one. Mail that is bounced has none either, since it is never classified.
 
 `emails-email-api` must be deployed before this service (it stores the `folder` field, the `spamResult` and the account
 `spamFilter` settings), and this service before `emails-ui`.
