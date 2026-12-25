@@ -1,3 +1,5 @@
+import { createHash } from 'crypto'
+
 import { copyS3Object, putS3Object } from '../services/s3'
 import { ParsedAttachment, StringObject, UploadedAttachment } from '../types'
 import { log, logError } from './logging'
@@ -38,8 +40,15 @@ const getAttachmentMetadata = (attachment: ParsedAttachment): StringObject => ({
   size: `${attachment.size}`,
 })
 
-export const getAttachmentId = (attachment: ParsedAttachment | UploadedAttachment): string =>
-  attachment.cid ?? attachment.checksum
+// The id is one segment of an S3 key and of a download URL, but the sender chooses the cid. A cid that would break
+// either is replaced by its digest. emails-email-api keeps a copy of this rule in src/utils/attachments.ts; change both
+// together, with attachment-id-vectors.json.
+export const getAttachmentId = ({ checksum, cid }: ParsedAttachment | UploadedAttachment): string => {
+  if (!cid?.trim()) {
+    return checksum
+  }
+  return /[/%]|^\.\.?$/.test(cid) ? createHash('sha256').update(cid).digest('hex') : cid
+}
 
 /* S3 */
 

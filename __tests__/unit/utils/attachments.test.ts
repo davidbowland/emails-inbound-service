@@ -1,4 +1,9 @@
+import { createHash } from 'crypto'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+
 import { attachment, messageId, uploadedAttachment } from '../__mocks__'
+import vectors from '../attachment-id-vectors.json'
 import * as s3 from '@services/s3'
 import { ParsedAttachment, StringObject } from '@types'
 import { copyAttachmentsToAccount, getAttachmentId, uploadAttachments } from '@utils/attachments'
@@ -6,6 +11,13 @@ import * as logging from '@utils/logging'
 
 jest.mock('@services/s3')
 jest.mock('@utils/logging')
+
+interface AttachmentIdVector {
+  checksum: string
+  cid?: string
+  id: string
+  name: string
+}
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
 
@@ -29,6 +41,20 @@ describe('attachments', () => {
       const result = getAttachmentId({ ...attachment, cid: undefined })
 
       expect(result).toEqual('jytgbni87ytgbnjkuy')
+    })
+
+    // emails-email-api keeps an identical copy of this file and pins the same hash, so the two copies of the rule are
+    // tested against the same cases. Change both copies together and update both hashes.
+    it('should match the hash pinned in both repos', () => {
+      const file = readFileSync(join(__dirname, '../attachment-id-vectors.json'))
+
+      expect(createHash('sha256').update(file).digest('hex')).toEqual(
+        'f14db5e955fb48bb4d8baf98f3a162378e1c72dc5bc319a9be3a08285e9c62e5',
+      )
+    })
+
+    it.each(vectors as AttachmentIdVector[])('vector: $name', ({ checksum, cid, id }) => {
+      expect(getAttachmentId({ ...attachment, checksum, cid })).toEqual(id)
     })
   })
 

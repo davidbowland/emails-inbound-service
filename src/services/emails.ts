@@ -10,6 +10,7 @@ import {
   ParsedEmailAddress,
   ParsedMail,
 } from '../types'
+import { getAttachmentId } from '../utils/attachments'
 import { logWarn, xrayCaptureHttps } from '../utils/logging'
 import { getParameter, memoized } from './ssm'
 
@@ -70,9 +71,10 @@ const convertParsedMailToReceivedEmail = (
   return {
     attachments: validAttachments.map((file) => ({
       filename: file.filename!,
-      id: file.cid ?? file.checksum,
+      id: getAttachmentId(file),
       size: file.size,
-      type: file.contentType,
+      // mailparser gives false, not a string, for an empty Content-Type header
+      type: file.contentType || 'application/octet-stream',
     })),
     cc,
     folder,

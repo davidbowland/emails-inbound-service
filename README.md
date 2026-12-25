@@ -120,6 +120,13 @@ when `encoding` is `uri`. Older objects have no `encoding` and hold raw values, 
 S3 limits metadata to 2 KB, so an encoded `filename` is cut to 1024 bytes and the other three to 256 bytes each. The
 full filename is in the registered email and in the raw message.
 
+An attachment's id names its S3 objects and is part of its download URL. It is the attachment's `cid`, except:
+
+- when the `cid` is missing or blank, the id is the attachment's checksum
+- when the `cid` contains `/` or `%`, or is `.` or `..`, the id is the lowercase hex SHA-256 of the `cid`
+
+`emails-email-api` has a copy of this rule. Change `getAttachmentId` in `src/utils/attachments.ts` in both repos together.
+
 An attachment that cannot be uploaded or copied never stops the email. The failure is logged as an error and the email
 is still registered, stored, notified and forwarded. A forward leaves out an attachment that was not uploaded or could
 not be copied for it. The attachment stays listed on the registered email, and the raw message in `received/` still

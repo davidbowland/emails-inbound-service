@@ -40,6 +40,9 @@ values, etc.
 - **\_\_tests\_\_/unit/phrase-matching-vectors.json** — phrase-matching test vectors shared with sibling repos (e.g.
   `emails-ui`) by identical copy, each copy pinning the same SHA-256 hash in its tests. Change every copy together
   and update every pinned hash; never reference another repo's copy by an on-disk path.
+- **\_\_tests\_\_/unit/attachment-id-vectors.json** — attachment id vectors for `getAttachmentId`
+  (`src/utils/attachments.ts`), shared with `emails-email-api` in the same way. Change the code in both repos, both
+  copies of the file and both pinned hashes together.
 - **scripts/** — developer scripts: deployment helpers, `anonymize-fixture.ts` (reads one raw message from stdin in
   memory and writes only the anonymized fixture) and `calibrate.ts` (scores one message from stdin in memory, prints
   only the verdict, score and rule ids, and writes nothing to disk).
