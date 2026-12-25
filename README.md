@@ -84,11 +84,11 @@ Retiring the old value first leaves warm containers authenticating with a key th
 ## Spam Filter
 
 Each recipient account classifies every inbound message with its own `spamFilter` settings (sensitivity, block
-phrases, trusted senders), falling back to the default filter (medium sensitivity, no phrases, no trusted senders)
-for accounts that have none. Classification lives in `src/utils/spam-score.ts`; block-phrase matching lives in
-`src/utils/phrase-matching.ts`. `emails-email-api` keeps identical copies of the body-part and sender-rule code
-(`getBodyParts`, `matchesSenderRule`) for its phrase impact check, pinned by `__tests__/unit/spam-body-vectors.json`;
-change both repos together.
+phrases, trusted senders, and the opt-in rule for suspicious senders), falling back to the default filter (medium
+sensitivity, no phrases, no trusted senders, rule off) for accounts that have none. Classification lives in `src/utils/spam-score.ts`; block-phrase matching lives in
+`src/utils/phrase-matching.ts`. `emails-email-api` keeps identical copies of the body-part, sender-rule and settings
+code (`getBodyParts`, `matchesSenderRule`, `isCaughtBySettings`) for its spam suggestions and impact check, pinned by
+`__tests__/unit/spam-body-vectors.json`; change both repos together.
 
 - A copy classified as spam is recorded in the account's `spam` folder instead of `inbox`, raises no notification,
   and is never forwarded. A forward target listed by any account that classified the message as spam is withheld
@@ -96,10 +96,27 @@ change both repos together.
 - Mail that SES marks as spam or virus `FAIL` is always filed to Spam, never forwarded and never bounced.
 - Trusted senders count only when authenticated: the envelope sender with SPF `PASS`, or a single From address with
   DMARC `PASS`.
+- When an account's `blockSuspiciousSenders` is `true`, mail that shows both `display-name-mismatch` and `dmarc-fail`
+  is spam whatever its score. Trusted senders still skip it. When only this rule caught the mail, the logged rule ids
+  end with `suspicious-sender`.
+- The filter reads the first 64 KB of the text part and of the HTML part. Inlined images and other very long tags are
+  dropped from the HTML first, so the text after them is read.
 - If classification throws, the copy is filed to Spam rather than lost.
 
-`emails-email-api` must be deployed before this service (it stores the `folder` field and the account `spamFilter`
-settings), and this service before `emails-ui`.
+Each email is registered with a `spamResult`, which `emails-email-api` stores to explain later why the mail was filed
+where it was. It is computed once per message and does not depend on any account's settings:
+
+- `ruleIds` and `score`: the content signals that fired and their total, recorded even for trusted senders. The
+  `suspicious-sender` id is never included.
+- `sesFail`: `true` when SES marked the mail as spam or virus `FAIL`, otherwise absent.
+- `verifiedSenders`: the lowercase envelope sender with SPF `PASS`, and the single From address with DMARC `PASS`. It
+  holds addresses, so it is never logged.
+
+Verdicts come only from the SES receipt, never from the message's headers. If the result cannot be computed, a warning
+is logged and the email is registered without one.
+
+`emails-email-api` must be deployed before this service (it stores the `folder` field, the `spamResult` and the account
+`spamFilter` settings), and this service before `emails-ui`.
 
 ### Fixture Scripts
 
