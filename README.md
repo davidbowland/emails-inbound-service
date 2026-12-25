@@ -111,6 +111,15 @@ anywhere else:
 - `scripts/calibrate.ts [recipient domain ...]` — prints only the verdict, score and rule ids as one JSON line.
   Recipient domains come from the arguments, or from `OWNER_DOMAINS` when none are given.
 
+## Attachments
+
+Each attachment is stored in S3 with user metadata. `filename`, `contentType`, `contentDisposition` and `headers` come
+from the email, so they are percent-encoded and `encoding` is set to `uri`. To read them, use `decodeURIComponent` only
+when `encoding` is `uri`. Older objects have no `encoding` and hold raw values, where a `%` is literal.
+
+S3 limits metadata to 2 KB, so an encoded `filename` is cut to 1024 bytes and the other three to 256 bytes each. The
+full filename is in the registered email and in the raw message.
+
 ## Developing Locally
 
 ### Unit Tests

@@ -4,12 +4,35 @@ import { log } from './logging'
 
 /* Parsing */
 
+// S3 allows 2 KB of user metadata over all keys and values. These caps keep the longest possible metadata under it.
+const MAX_FILENAME_LENGTH = 1024
+const MAX_TEXT_LENGTH = 256
+
+// Raw non-ASCII text in a header breaks the request signature or is refused by Node. A long value is cut between code
+// points, so what remains always decodes.
+const encodeMetadataText = (text: string, maxLength: number): string => {
+  // encodeURIComponent throws on an unpaired surrogate; the round trip through UTF-8 replaces it with U+FFFD
+  const wellFormedText = Buffer.from(text).toString()
+  let encoded = ''
+  for (const character of wellFormedText) {
+    const next = encoded + encodeURIComponent(character)
+    if (next.length > maxLength) {
+      return encoded
+    }
+    encoded = next
+  }
+  return encoded
+}
+
+// To read this metadata, use decodeURIComponent on the text fields only when `encoding` is `uri`. Older objects have no
+// `encoding` and hold raw values, where a `%` is literal.
 const getAttachmentMetadata = (attachment: ParsedAttachment): StringObject => ({
   checksum: attachment.checksum,
-  contentDisposition: attachment.contentDisposition ?? 'application/octet-stream',
-  contentType: attachment.contentType,
-  filename: attachment.filename ?? 'unnamed',
-  headers: JSON.stringify(attachment.headers),
+  contentDisposition: encodeMetadataText(attachment.contentDisposition ?? 'application/octet-stream', MAX_TEXT_LENGTH),
+  contentType: encodeMetadataText(attachment.contentType, MAX_TEXT_LENGTH),
+  encoding: 'uri',
+  filename: encodeMetadataText(attachment.filename ?? 'unnamed', MAX_FILENAME_LENGTH),
+  headers: encodeMetadataText(JSON.stringify(attachment.headers), MAX_TEXT_LENGTH),
   related: `${attachment.related}`,
   size: `${attachment.size}`,
 })

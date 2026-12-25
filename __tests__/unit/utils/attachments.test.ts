@@ -1,9 +1,17 @@
 import { attachment, messageId, parsedContents } from '../__mocks__'
 import * as s3 from '@services/s3'
+import { ParsedAttachment, StringObject } from '@types'
 import { copyAttachmentsToAccount, getAttachmentId, uploadAttachments } from '@utils/attachments'
 
 jest.mock('@services/s3')
 jest.mock('@utils/logging')
+
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
+
+const uploadedMetadata = async (overrides: Partial<ParsedAttachment>): Promise<StringObject> => {
+  await uploadAttachments(messageId, [{ ...attachment, ...overrides }])
+  return jest.mocked(s3.putS3Object).mock.calls[0][2] as StringObject
+}
 
 describe('attachments', () => {
   describe('getAttachmentId', () => {
@@ -47,9 +55,10 @@ describe('attachments', () => {
         {
           checksum: 'jytgbni87ytgbnjkuy',
           contentDisposition: 'attachment',
-          contentType: 'text/plain',
+          contentType: 'text%2Fplain',
+          encoding: 'uri',
           filename: 'big.file',
-          headers: JSON.stringify({ author: 'Shakespeare' }),
+          headers: encodeURIComponent(JSON.stringify({ author: 'Shakespeare' })),
           related: 'false',
           size: '32000',
         },
@@ -62,7 +71,7 @@ describe('attachments', () => {
       expect(s3.putS3Object).toHaveBeenCalledWith(
         'inbound/aaaaa-uuuuu-uuuuu-iiiii-ddddd/ytghji87ytgbhj',
         'A big file',
-        expect.objectContaining({ contentDisposition: 'application/octet-stream' }),
+        expect.objectContaining({ contentDisposition: 'application%2Foctet-stream' }),
       )
     })
 
@@ -75,13 +84,73 @@ describe('attachments', () => {
         {
           checksum: 'jytgbni87ytgbnjkuy',
           contentDisposition: 'attachment',
-          contentType: 'text/plain',
+          contentType: 'text%2Fplain',
+          encoding: 'uri',
           filename: 'unnamed',
-          headers: JSON.stringify({ author: 'Shakespeare' }),
+          headers: encodeURIComponent(JSON.stringify({ author: 'Shakespeare' })),
           related: 'false',
           size: '32000',
         },
       )
+    })
+
+    it.each([
+      ['accents', 'Détails du problème.pdf', 'Détails du problème.pdf'],
+      ['emoji', '🎉 party 👩‍💻.png', '🎉 party 👩‍💻.png'],
+      ['CJK', '請求書.pdf', '請求書.pdf'],
+      ['control characters', 'line\r\nbreak\u0000\u007f.txt', 'line\r\nbreak\u0000\u007f.txt'],
+      ['a literal percent', '100%25 done%.txt', '100%25 done%.txt'],
+      ['an unpaired surrogate', 'broken\ud83c.txt', 'broken\ufffd.txt'],
+    ])('should store a filename with %s as printable ASCII that decodes', async (_, filename, decoded) => {
+      const metadata = await uploadedMetadata({ filename })
+
+      expect(Object.values(metadata).filter((value) => !PRINTABLE_ASCII.test(value))).toEqual([])
+      expect(decodeURIComponent(metadata.filename)).toEqual(decoded)
+    })
+
+    it('should keep a filename that encodes to exactly 1024 bytes', async () => {
+      const filename = `${'é'.repeat(170)}name`
+
+      const metadata = await uploadedMetadata({ filename })
+
+      expect(decodeURIComponent(metadata.filename)).toEqual(filename)
+    })
+
+    it.each([
+      ['two-byte', 'é', 170],
+      ['three-byte', '請', 113],
+      ['four-byte', '🎉', 85],
+    ])('should cut a long filename after a whole %s character', async (_, character, kept) => {
+      const metadata = await uploadedMetadata({ filename: character.repeat(1000) })
+
+      expect(decodeURIComponent(metadata.filename)).toEqual(character.repeat(kept))
+    })
+
+    it('should encode non-ASCII contentType and contentDisposition', async () => {
+      const metadata = await uploadedMetadata({ contentDisposition: 'pièce jointe', contentType: 'texte/été' })
+
+      expect(metadata).toEqual(
+        expect.objectContaining({ contentDisposition: 'pi%C3%A8ce%20jointe', contentType: 'texte%2F%C3%A9t%C3%A9' }),
+      )
+    })
+
+    it('should stay within the S3 metadata limit when every text field is long', async () => {
+      const long = '🎉'.repeat(2000)
+
+      const metadata = await uploadedMetadata({
+        checksum: 'd41d8cd98f00b204e9800998ecf8427e',
+        contentDisposition: long,
+        contentType: long,
+        filename: long,
+        headers: { long } as unknown as ParsedAttachment['headers'],
+        size: 40_000_000,
+      })
+
+      expect(Buffer.byteLength(Object.entries(metadata).flat().join(''))).toBeLessThanOrEqual(2048)
+      expect(decodeURIComponent(metadata.contentDisposition)).toMatch(/^(🎉)+$/u)
+      expect(decodeURIComponent(metadata.contentType)).toMatch(/^(🎉)+$/u)
+      expect(decodeURIComponent(metadata.filename)).toMatch(/^(🎉)+$/u)
+      expect(decodeURIComponent(metadata.headers)).toMatch(/^\{"long":"(🎉)+$/u)
     })
   })
 })
