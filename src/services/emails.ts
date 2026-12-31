@@ -11,6 +11,7 @@ import {
   ParsedMail,
   SpamResult,
 } from '../types'
+import { getAttachmentId } from '../utils/attachments'
 import { logWarn, xrayCaptureHttps } from '../utils/logging'
 import { getParameter, memoized } from './ssm'
 
@@ -54,6 +55,7 @@ const convertParsedMailToReceivedEmail = (
   parsedMail: ParsedMail,
   address: string,
   folder: EmailFolder,
+  messageId: string,
   spamResult?: SpamResult,
 ): EmailReceived => {
   const cc = extractAddresses(parsedMail.cc)
@@ -62,9 +64,11 @@ const convertParsedMailToReceivedEmail = (
   const validAttachments = parsedMail.attachments.filter((file) => {
     const hasValidFilename = file.filename && file.filename.trim() !== ''
     if (!hasValidFilename) {
-      logWarn(
-        `Attachment filtered out due to missing or empty filename. ID: ${file.cid ?? file.checksum}, Type: ${file.contentType}`,
-      )
+      logWarn('Attachment filtered out due to missing or empty filename', {
+        messageId,
+        size: file.size,
+        type: file.contentType,
+      })
     }
     return hasValidFilename
   })
@@ -72,9 +76,10 @@ const convertParsedMailToReceivedEmail = (
   return {
     attachments: validAttachments.map((file) => ({
       filename: file.filename!,
-      id: file.cid ?? file.checksum,
+      id: getAttachmentId(file),
       size: file.size,
-      type: file.contentType,
+      // mailparser gives false, not a string, for an empty Content-Type header
+      type: file.contentType || 'application/octet-stream',
     })),
     cc,
     folder,
@@ -99,7 +104,7 @@ export const registerReceivedEmail = (
     `/accounts/${encodeURIComponent(extractAccountFromAddress(address))}/emails/received/${encodeURIComponent(
       messageId,
     )}`,
-    convertParsedMailToReceivedEmail(parsedMail, address, folder, spamResult),
+    convertParsedMailToReceivedEmail(parsedMail, address, folder, messageId, spamResult),
   )
 
 /* Bounces */

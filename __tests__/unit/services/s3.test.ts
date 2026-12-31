@@ -36,6 +36,16 @@ describe('S3', () => {
       })
     })
 
+    it('should percent-encode the copy source but not the key', async () => {
+      await copyS3Object('inbound/id/é請🎉 100%+?', 'received/id/é請🎉 100%+?')
+
+      expect(mockSend).toHaveBeenCalledWith({
+        Bucket: emailBucket,
+        CopySource: `/${emailBucket}/inbound/id/%C3%A9%E8%AB%8B%F0%9F%8E%89%20100%25%2B%3F`,
+        Key: 'received/id/é請🎉 100%+?',
+      })
+    })
+
     it('should reject when promise rejects', async () => {
       const rejectReason = 'unable to foo the bar'
       mockSend.mockRejectedValueOnce(rejectReason)
