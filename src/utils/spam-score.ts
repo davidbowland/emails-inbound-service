@@ -1,4 +1,4 @@
-import type { ParsedMail, SESReceipt, SpamFilter, SpamSensitivity } from '../types'
+import type { ParsedMail, SESReceipt, SpamFilter, SpamResult, SpamSensitivity } from '../types'
 import { matchesSenderRule } from './bounce'
 import { createPhraseMatcher, toWords } from './phrase-matching'
 
@@ -12,7 +12,12 @@ export interface SpamClassification {
 export const DEFAULT_SPAM_FILTER: SpamFilter = { blockPhrases: [], sensitivity: 'medium', trustedSenders: [] }
 
 // Spam when the weighted score reaches the threshold. Low sensitivity needs the most evidence (fewest catches).
-export const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
+const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
+
+// Added to a classification's rule ids when only the opt-in blockSuspiciousSenders rule caught the mail
+const SUSPICIOUS_SENDER_RULE_ID = 'suspicious-sender'
+// The two signs the opt-in blockSuspiciousSenders rule needs together
+const SUSPICIOUS_SENDER_SIGNS: string[] = ['display-name-mismatch', 'dmarc-fail']
 
 export const SIGNAL_WEIGHTS = {
   'dkim-fail': 1,
@@ -31,8 +36,8 @@ export const SIGNAL_WEIGHTS = {
 
 export type SignalId = keyof typeof SIGNAL_WEIGHTS
 
-// ReDoS guard: every input is capped before any processing (AC-048), and every pattern below is fixed with bounded
-// quantifiers only.
+// ReDoS guard: every input is capped before any processing except HTML's linear long-markup pass (AC-048), and every
+// pattern below is fixed with bounded quantifiers only.
 export const MAX_SCORED_TEXT_LENGTH = 65_536
 const MAX_SUBJECT_LENGTH = 1_024
 const MAX_DISPLAY_NAME_LENGTH = 1_024
@@ -43,6 +48,14 @@ const FORMAT_CHARACTERS = /\p{Cf}/gu
 const ZERO_WIDTH_RUN = /([\u200B\u200C\u2060\uFEFF\u200D]{1,64})/
 
 const HTML_TAG = /<[^<>]{0,2048}>/g
+// Long markup (see dropLongMarkup): a tag longer than HTML_TAG can match, such as an <img> holding an inlined image as
+// a data: URI, and a base64 payload left outside a matched tag by a ">" inside an attribute
+const MAX_TAG_LENGTH = 2_048
+const MIN_BASE64_LENGTH = 1_024
+const LONG_MARKUP_START = /;base64,|<\/?[a-z][a-z0-9]{0,31}(?![a-z0-9])/gi
+const TAG_NAME_END = /[\s/>]/
+const TAG_END = /[<>]/g
+const BASE64_END = /[^a-z0-9+/=]/gi
 // Opening and closing <script>/<style> tags only; the blocks between them are cut by position, not by a regex
 const HTML_HIDDEN_BLOCK_TAG = /<(\/?)(script|style)\b[^<>]{0,2048}>/gi
 // &amp; is decoded last, on its own, so "&amp;#8203;" stays literal text instead of becoming a zero-width character
@@ -189,20 +202,70 @@ const htmlToText = (html: string): string =>
 
 const isString = (value: unknown): value is string => typeof value === 'string'
 
-// The text part and the HTML part are both scored (AC-048): spam can hide in either. Each raw part is capped at 64 KB
-// before any processing, and the HTML-derived text is capped again.
-const getBodyParts = (parsed: ParsedMail): string[] => {
-  const text = isString(parsed.text) ? parsed.text.slice(0, MAX_SCORED_TEXT_LENGTH) : ''
-  const html = isString(parsed.html)
-    ? htmlToText(parsed.html.slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
+// The index of the first match at or after `from`, or the end of the text. Each pattern is a single character class, so
+// a search never backtracks, however long the text.
+const findFrom = (pattern: RegExp, text: string, from: number): number =>
+  Object.assign(new RegExp(pattern), { lastIndex: from }).exec(text)?.index ?? text.length
+
+// Runs before the 64 KB cut, so an inlined image cannot use up the text that is read. A long tag keeps only its name,
+// so a long <style ...> still hides its block, but a longer name such as <style-x ...> is not kept, since it hides
+// nothing. A long tag with no < or > after it loses the rest. Other HTML is unchanged. Scans stop at the next tag
+// or once enough is kept, so time is linear and no more than needed is read. No single match spans the markup itself:
+// one that did would overflow the stack on an image of a few megabytes.
+const dropLongMarkup = (html: string): string => {
+  const kept: string[] = []
+  let keptLength = 0
+  let position = 0
+  for (const { 0: start, index } of html.matchAll(LONG_MARKUP_START)) {
+    if (keptLength + index - position >= MAX_SCORED_TEXT_LENGTH) {
+      break
+    }
+    if (index >= position) {
+      const isTag = start.startsWith('<')
+      const contentStart = index + start.length
+      const end = findFrom(isTag ? TAG_END : BASE64_END, html, contentStart)
+      const isLong = isTag
+        ? end - index - 1 > MAX_TAG_LENGTH && html.charAt(end) !== '<'
+        : end - contentStart >= MIN_BASE64_LENGTH
+      if (isLong) {
+        const tag = TAG_NAME_END.test(html.charAt(contentStart)) ? `${start}>` : '<>'
+        const piece = `${html.slice(position, index)}${isTag ? tag : ''}`
+        kept.push(piece)
+        keptLength += piece.length
+        position = isTag ? end + 1 : end
+      }
+    }
+  }
+  return `${kept.join('')}${html.slice(position, position + MAX_SCORED_TEXT_LENGTH)}`
+}
+
+// The HTML part is capped at 64 KB once long markup is dropped, and the text derived from it is capped again.
+const getHtmlText = (html: unknown): string =>
+  isString(html)
+    ? htmlToText(dropLongMarkup(html).slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
     : ''
-  return [text, html].filter((part) => part.length > 0)
+
+// The text part and the HTML part are both scored (AC-048): spam can hide in either. emails-email-api keeps a copy of
+// this and its helpers in src/utils/spam-body.ts; the vectors in spam-body-vectors.json pin both.
+export const getBodyParts = (parsed: ParsedMail): string[] => {
+  const text = isString(parsed.text) ? parsed.text.slice(0, MAX_SCORED_TEXT_LENGTH) : ''
+  return [text, getHtmlText(parsed.html)].filter((part) => part.length > 0)
 }
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isString) : [])
 
 const getThreshold = (sensitivity: unknown): number =>
   sensitivity === 'low' || sensitivity === 'high' ? SENSITIVITY_THRESHOLDS[sensitivity] : SENSITIVITY_THRESHOLDS.medium
+
+// The settings' part of the decision: the score reaches the sensitivity's threshold, or the owner's opt-in rule is on
+// and both suspicious-sender signs fired. emails-email-api keeps an identical copy in src/utils/spam-result.ts; the
+// settingsDecisions vectors in spam-body-vectors.json pin both.
+export const isCaughtBySettings = (
+  { ruleIds, score }: { ruleIds: string[]; score: number },
+  settings: SpamFilter | undefined,
+): boolean =>
+  score >= getThreshold(settings?.sensitivity) ||
+  (settings?.blockSuspiciousSenders === true && SUSPICIOUS_SENDER_SIGNS.every((id) => ruleIds.includes(id)))
 
 /* Signals */
 
@@ -301,6 +364,24 @@ const SIGNALS: { fires: (context: ScoringContext) => boolean; id: SignalId }[] =
   { fires: ({ receipt }) => receipt.spamVerdict?.status === 'GRAY', id: 'ses-gray' },
 ]
 
+const getScoringContext = (parsed: ParsedMail, receipt: SESReceipt, recipientDomains: string[]): ScoringContext => {
+  const subject = (isString(parsed.subject) ? parsed.subject : '').slice(0, MAX_SUBJECT_LENGTH)
+  const bodyParts = getBodyParts(parsed)
+  // The subject and each body part are matched separately so a phrase never spans two of them
+  const matchers = [subject, ...bodyParts].map((part) => createPhraseMatcher(toWords(part)))
+  // Blank lines between parts: no word, domain or single-line signal pattern can join across them
+  const text = [subject, ...bodyParts].join('\n\n')
+  return {
+    matchesPhrase: (phraseWords) => matchers.some((matches) => matches(phraseWords)),
+    parsed,
+    receipt,
+    recipientDomains: stringList(recipientDomains),
+    signalText: text.normalize('NFKC').replace(FORMAT_CHARACTERS, ''),
+    subject,
+    text,
+  }
+}
+
 const scoreSignals = (context: ScoringContext): { ruleIds: string[]; score: number } => {
   const fired = [
     ...SIGNALS.map(({ fires, id }) => ({ id, value: fires(context) ? SIGNAL_WEIGHTS[id] : 0 })),
@@ -327,25 +408,40 @@ const getSingleFromAddress = (parsed: ParsedMail): string | undefined => {
   return fromHeaderCount === 1 && Array.isArray(addresses) && addresses.length === 1 ? addresses[0]?.address : undefined
 }
 
-// Trust requires authentication: the envelope sender with SPF PASS, or the single From address with DMARC PASS.
-// Reply-To is forgeable and never consulted.
+// A bounce has a null envelope sender, which may arrive as '' or '<>'
+const isAddress = (value: unknown): value is string => isString(value) && value !== '' && value !== '<>'
+
+// The senders the SES receipt authenticated: the envelope sender with SPF PASS, and the single From address with DMARC
+// PASS. Reply-To is forgeable and never consulted. Lowercase, as sender rules ignore case.
+const getVerifiedSenders = (parsed: ParsedMail, receipt: SESReceipt, envelopeSender: string): string[] => {
+  const envelopeAddress = receipt.spfVerdict?.status === 'PASS' ? envelopeSender : undefined
+  const fromAddress = receipt.dmarcVerdict?.status === 'PASS' ? getSingleFromAddress(parsed) : undefined
+  return [...new Set([envelopeAddress, fromAddress].filter(isAddress).map((address) => address.toLowerCase()))]
+}
+
+// Trust requires authentication, so only verified senders are compared with the owner's list
 const isTrustedSender = (
   parsed: ParsedMail,
   receipt: SESReceipt,
   envelopeSender: string,
   trustedSenders: string[],
-): boolean => {
-  const fromAddress = getSingleFromAddress(parsed)
-  const envelopeTrusted =
-    receipt.spfVerdict?.status === 'PASS' &&
-    isString(envelopeSender) &&
-    trustedSenders.some((rule) => matchesSenderRule(envelopeSender, rule))
-  const fromTrusted =
-    receipt.dmarcVerdict?.status === 'PASS' &&
-    isString(fromAddress) &&
-    trustedSenders.some((rule) => matchesSenderRule(fromAddress, rule))
-  return envelopeTrusted || fromTrusted
-}
+): boolean =>
+  getVerifiedSenders(parsed, receipt, envelopeSender).some((address) =>
+    trustedSenders.some((rule) => matchesSenderRule(address, rule)),
+  )
+
+// Recorded with the email so emails-email-api can later say why it was filed where it was, and what other settings
+// would have done. It is the same for every account, so it never contains an outcome that depends on settings.
+export const getSpamResult = (
+  parsed: ParsedMail,
+  receipt: SESReceipt,
+  envelopeSender: string,
+  recipientDomains: string[],
+): SpamResult => ({
+  ...scoreSignals(getScoringContext(parsed, receipt, recipientDomains)),
+  ...(isSesFail(receipt) && { sesFail: true }),
+  verifiedSenders: getVerifiedSenders(parsed, receipt, envelopeSender),
+})
 
 export const classifyEmail = (
   parsed: ParsedMail,
@@ -358,30 +454,22 @@ export const classifyEmail = (
     return { isSpam: true, ruleIds: ['ses-fail'], score: 0 }
   }
 
-  const trustedSenders = stringList(settings?.trustedSenders)
-  if (isTrustedSender(parsed, receipt, envelopeSender, trustedSenders)) {
+  // Before any scoring, so a scoring failure cannot affect mail from a trusted sender
+  if (isTrustedSender(parsed, receipt, envelopeSender, stringList(settings?.trustedSenders))) {
     return { isSpam: false, ruleIds: ['trusted'], score: 0 }
   }
 
-  const subject = (isString(parsed.subject) ? parsed.subject : '').slice(0, MAX_SUBJECT_LENGTH)
-  const bodyParts = getBodyParts(parsed)
-  // The subject and each body part are matched separately so a phrase never spans two of them
-  const matchers = [subject, ...bodyParts].map((part) => createPhraseMatcher(toWords(part)))
-  const matchesPhrase = (phraseWords: string[]): boolean => matchers.some((matches) => matches(phraseWords))
-  if (stringList(settings?.blockPhrases).map(toWords).some(matchesPhrase)) {
+  const context = getScoringContext(parsed, receipt, recipientDomains)
+  if (stringList(settings?.blockPhrases).map(toWords).some(context.matchesPhrase)) {
     return { isSpam: true, ruleIds: ['phrase'], score: 0 }
   }
 
-  // Blank lines between parts: no word, domain or single-line signal pattern can join across them
-  const text = [subject, ...bodyParts].join('\n\n')
-  const { ruleIds, score } = scoreSignals({
-    matchesPhrase,
-    parsed,
-    receipt,
-    recipientDomains: stringList(recipientDomains),
-    signalText: text.normalize('NFKC').replace(FORMAT_CHARACTERS, ''),
-    subject,
-    text,
-  })
-  return { isSpam: score >= getThreshold(settings?.sensitivity), ruleIds, score }
+  const { ruleIds, score } = scoreSignals(context)
+  const isSpam = isCaughtBySettings({ ruleIds, score }, settings)
+  const isCaughtBySuspiciousSenderRuleAlone = isSpam && score < getThreshold(settings?.sensitivity)
+  return {
+    isSpam,
+    ruleIds: isCaughtBySuspiciousSenderRuleAlone ? [...ruleIds, SUSPICIOUS_SENDER_RULE_ID] : ruleIds,
+    score,
+  }
 }

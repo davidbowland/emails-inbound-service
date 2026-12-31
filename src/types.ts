@@ -12,6 +12,8 @@ export type SpamSensitivity = 'low' | 'medium' | 'high'
 
 export interface SpamFilter {
   blockPhrases: string[]
+  // Sends mail that shows both suspicious-sender signs to Spam. Absent (every account saved before it) means off.
+  blockSuspiciousSenders?: boolean
   sensitivity: SpamSensitivity
   trustedSenders: string[]
 }
@@ -65,12 +67,24 @@ export interface EmailAttachment {
 
 export type EmailFolder = 'inbox' | 'spam'
 
+// What the spam filter found when the message arrived. It does not depend on the account's settings, and its verdicts
+// come only from the SES receipt, never from the message's own headers.
+export interface SpamResult {
+  // Ids of the signals that fired, from the content and the SES verdicts, recorded even for mail from a trusted sender
+  ruleIds: string[]
+  score: number
+  sesFail?: true
+  // Lowercase. The envelope sender when SPF is PASS and the single From address when DMARC is PASS.
+  verifiedSenders: string[]
+}
+
 export interface EmailReceived {
   attachments?: EmailAttachment[]
   bcc?: string[]
   cc?: string[]
   folder: EmailFolder
   from: string
+  spamResult?: SpamResult
   subject: string
   timestamp: number
   to: string[]
