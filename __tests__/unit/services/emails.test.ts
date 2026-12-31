@@ -1,4 +1,4 @@
-import { accounts, parsedContents } from '../__mocks__'
+import { accounts, attachment, parsedContents } from '../__mocks__'
 import { emailsApiKeyPath } from '@config'
 import {
   bounceReceivedEmail,
@@ -141,6 +141,22 @@ describe('emails', () => {
           to: ['b@person.email'],
           viewed: false,
         }),
+      )
+    })
+
+    it('should register the original Unicode filename', async () => {
+      const filename = 'Détails 請求書 🎉 100%.pdf'
+
+      await registerReceivedEmail(
+        address,
+        messageId,
+        { ...parsedContents, attachments: [{ ...attachment, filename }] },
+        'inbox',
+      )
+
+      expect(mockPut).toHaveBeenCalledWith(
+        '/accounts/account1/emails/received/message-id',
+        expect.objectContaining({ attachments: [expect.objectContaining({ filename })] }),
       )
     })
 

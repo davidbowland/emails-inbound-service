@@ -4,19 +4,27 @@ import { sendEmail } from '../services/queue'
 import { copyS3Object } from '../services/s3'
 import { Email, UploadedAttachment } from '../types'
 import { getAttachmentId } from './attachments'
+import { logError } from './logging'
 
 export const forwardEmail = async (
   targets: string[],
+  messageId: string,
   email: Email,
   attachments: UploadedAttachment[],
 ): Promise<void> => {
   for (const target of targets) {
     const uuid = uuidv1()
-    const attachmentsOnS3 = attachments.map(async (attachment) => {
+    const copies = attachments.map(async (attachment): Promise<UploadedAttachment[]> => {
       const s3Key = `queue/${uuid}/${getAttachmentId(attachment)}`
-      await copyS3Object(attachment.content, s3Key)
-      return { ...attachment, content: s3Key }
+      try {
+        await copyS3Object(attachment.content, s3Key)
+        return [{ ...attachment, content: s3Key }]
+      } catch (error: any) {
+        // Deliberately catches everything: forwarding without one attachment is cheaper than not forwarding. Only the error name is logged -- S3 error messages can echo the request.
+        logError('Unable to copy attachment for forwarding', { error: error?.name, messageId, size: attachment.size })
+        return []
+      }
     })
-    await sendEmail(target, email, await Promise.all(attachmentsOnS3))
+    await sendEmail(target, email, (await Promise.all(copies)).flat())
   }
 }
