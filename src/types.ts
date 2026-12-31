@@ -70,7 +70,7 @@ export type EmailFolder = 'inbox' | 'spam'
 // What the spam filter found when the message arrived. It does not depend on the account's settings, and its verdicts
 // come only from the SES receipt, never from the message's own headers.
 export interface SpamResult {
-  // Ids of the content signals that fired, recorded even for mail from a trusted sender
+  // Ids of the signals that fired, from the content and the SES verdicts, recorded even for mail from a trusted sender
   ruleIds: string[]
   score: number
   sesFail?: true

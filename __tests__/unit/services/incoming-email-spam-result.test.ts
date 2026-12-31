@@ -166,6 +166,7 @@ describe('incoming-email service with the real spam filter', () => {
 
     const logged = JSON.stringify([
       ...jest.mocked(logging.log).mock.calls,
+      ...jest.mocked(logging.logError).mock.calls,
       ...jest.mocked(logging.logWarn).mock.calls,
     ]).toLowerCase()
     expect(logged).toContain('classified email')

@@ -53,8 +53,20 @@ describe('incoming-email service', () => {
 
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[0], messageId, parsedContents, 'inbox')
-      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[1], messageId, parsedContents, 'inbox')
+      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+        recipients[0],
+        messageId,
+        parsedContents,
+        'inbox',
+        undefined,
+      )
+      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+        recipients[1],
+        messageId,
+        parsedContents,
+        'inbox',
+        undefined,
+      )
     })
 
     it('should copy S3 objects for valid recipients', async () => {
@@ -85,7 +97,7 @@ describe('incoming-email service', () => {
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
       expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/admin/${messageId}`)
-      expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'inbox')
+      expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'inbox', undefined)
       expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('admin', messageId, [uploadedAttachment])
     })
 
@@ -113,6 +125,7 @@ describe('incoming-email service', () => {
         messageId,
         mailWithLostAttachment,
         'inbox',
+        undefined,
       )
       expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/e/${messageId}`)
       expect(attachments.copyAttachmentsToAccount).toHaveBeenCalledWith('e', messageId, [uploadedAttachment])
@@ -199,7 +212,13 @@ describe('incoming-email service', () => {
       await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
       expect(emails.bounceReceivedEmail).toHaveBeenCalledWith('e@mail.address', messageId)
-      expect(emails.registerReceivedEmail).toHaveBeenCalledWith('f@mail.address', messageId, parsedContents, 'inbox')
+      expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+        'f@mail.address',
+        messageId,
+        parsedContents,
+        'inbox',
+        undefined,
+      )
       expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/f/${messageId}`)
     })
 
@@ -407,8 +426,20 @@ describe('incoming-email service', () => {
           expect(emails.bounceReceivedEmail).not.toHaveBeenCalled()
           expect(bounce.shouldBounceSender).not.toHaveBeenCalled()
           expect(emails.registerReceivedEmail).toHaveBeenCalledTimes(2)
-          expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[0], messageId, parsedContents, 'spam')
-          expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[1], messageId, parsedContents, 'spam')
+          expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+            recipients[0],
+            messageId,
+            parsedContents,
+            'spam',
+            undefined,
+          )
+          expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+            recipients[1],
+            messageId,
+            parsedContents,
+            'spam',
+            undefined,
+          )
         },
       )
 
@@ -425,7 +456,7 @@ describe('incoming-email service', () => {
         expect(emails.notifyReceivedEmail).not.toHaveBeenCalled()
         expect(emails.bounceReceivedEmail).not.toHaveBeenCalled()
         expect(emails.registerReceivedEmail).toHaveBeenCalledTimes(1)
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam', undefined)
         expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/admin/${messageId}`)
       })
 
@@ -496,7 +527,7 @@ describe('incoming-email service', () => {
         )
         expect(forwarding.forwardEmail).not.toHaveBeenCalled()
         expect(emails.notifyReceivedEmail).not.toHaveBeenCalled()
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam', undefined)
       })
 
       it('should classify a legacy account without a spam filter using the default filter', async () => {
@@ -511,7 +542,13 @@ describe('incoming-email service', () => {
           ['mail.address'],
           spamScore.DEFAULT_SPAM_FILTER,
         )
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('e@mail.address', messageId, parsedContents, 'inbox')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+          'e@mail.address',
+          messageId,
+          parsedContents,
+          'inbox',
+          undefined,
+        )
       })
 
       it('should withhold only the spam account from forwarding and notification when recipients are mixed', async () => {
@@ -524,8 +561,20 @@ describe('incoming-email service', () => {
 
         await processReceivedEmail(messageId, receiptFor(recipients), senderEmail)
 
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[0], messageId, parsedContents, 'spam')
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[1], messageId, parsedContents, 'inbox')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+          recipients[0],
+          messageId,
+          parsedContents,
+          'spam',
+          undefined,
+        )
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+          recipients[1],
+          messageId,
+          parsedContents,
+          'inbox',
+          undefined,
+        )
         expect(emails.notifyReceivedEmail).toHaveBeenCalledTimes(1)
         expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('f', messageId)
         expect(forwarding.forwardEmail).toHaveBeenCalledTimes(1)
@@ -599,8 +648,20 @@ describe('incoming-email service', () => {
           ruleIds: ['classifier-error'],
           score: 0,
         })
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[0], messageId, parsedContents, 'spam')
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(recipients[1], messageId, parsedContents, 'inbox')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+          recipients[0],
+          messageId,
+          parsedContents,
+          'spam',
+          undefined,
+        )
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith(
+          recipients[1],
+          messageId,
+          parsedContents,
+          'inbox',
+          undefined,
+        )
         expect(emails.notifyReceivedEmail).toHaveBeenCalledTimes(1)
         expect(emails.notifyReceivedEmail).toHaveBeenCalledWith('f', messageId)
         expect(forwarding.forwardEmail).toHaveBeenCalledWith(['forward-f@example.com'], messageId, email, [
@@ -628,7 +689,7 @@ describe('incoming-email service', () => {
           messageId,
         })
         expect(emails.registerReceivedEmail).toHaveBeenCalledTimes(1)
-        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam')
+        expect(emails.registerReceivedEmail).toHaveBeenCalledWith('admin', messageId, parsedContents, 'spam', undefined)
         expect(s3.copyS3Object).toHaveBeenCalledWith(`inbound/${messageId}`, `received/admin/${messageId}`)
         expect(forwarding.forwardEmail).not.toHaveBeenCalled()
         expect(emails.notifyReceivedEmail).not.toHaveBeenCalled()

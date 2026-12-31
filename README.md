@@ -107,7 +107,7 @@ change both repos together.
 Each email is registered with a `spamResult`, which `emails-email-api` stores to explain later why the mail was filed
 where it was. It is computed once per message and does not depend on any account's settings:
 
-- `ruleIds` and `score`: the content signals that fired and their total, recorded even for trusted senders. The
+- `ruleIds` and `score`: the content and authentication signals that fired and their total, recorded even for trusted senders. The
   `suspicious-sender` id is never included.
 - `sesFail`: `true` when SES marked the mail as spam or virus `FAIL`, otherwise absent.
 - `verifiedSenders`: the lowercase envelope sender with SPF `PASS`, and the single From address with DMARC `PASS`. It

@@ -12,7 +12,7 @@ export interface SpamClassification {
 export const DEFAULT_SPAM_FILTER: SpamFilter = { blockPhrases: [], sensitivity: 'medium', trustedSenders: [] }
 
 // Spam when the weighted score reaches the threshold. Low sensitivity needs the most evidence (fewest catches).
-export const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
+const SENSITIVITY_THRESHOLDS: Record<SpamSensitivity, number> = { high: 3, low: 8, medium: 5 }
 
 // Added to a classification's rule ids when only the opt-in blockSuspiciousSenders rule caught the mail
 const SUSPICIOUS_SENDER_RULE_ID = 'suspicious-sender'
@@ -209,8 +209,8 @@ const findFrom = (pattern: RegExp, text: string, from: number): number =>
 
 // Runs before the 64 KB cut, so an inlined image cannot use up the text that is read. A long tag keeps only its name,
 // so a long <style ...> still hides its block, but a longer name such as <style-x ...> is not kept, since it hides
-// nothing. A tag that never closes loses the rest, as in a browser. Other HTML is unchanged. Scans stop at the next tag
-// or once enough is kept, so time is linear and no more than needed is read. No regex runs across the markup itself:
+// nothing. A long tag with no < or > after it loses the rest. Other HTML is unchanged. Scans stop at the next tag
+// or once enough is kept, so time is linear and no more than needed is read. No single match spans the markup itself:
 // one that did would overflow the stack on an image of a few megabytes.
 const dropLongMarkup = (html: string): string => {
   const kept: string[] = []
@@ -245,7 +245,8 @@ const getHtmlText = (html: unknown): string =>
     ? htmlToText(dropLongMarkup(html).slice(0, MAX_SCORED_TEXT_LENGTH)).slice(0, MAX_SCORED_TEXT_LENGTH)
     : ''
 
-// The text part and the HTML part are both scored (AC-048): spam can hide in either.
+// The text part and the HTML part are both scored (AC-048): spam can hide in either. emails-email-api keeps a copy of
+// this and its helpers in src/utils/spam-body.ts; the vectors in spam-body-vectors.json pin both.
 export const getBodyParts = (parsed: ParsedMail): string[] => {
   const text = isString(parsed.text) ? parsed.text.slice(0, MAX_SCORED_TEXT_LENGTH) : ''
   return [text, getHtmlText(parsed.html)].filter((part) => part.length > 0)
@@ -407,7 +408,7 @@ const getSingleFromAddress = (parsed: ParsedMail): string | undefined => {
   return fromHeaderCount === 1 && Array.isArray(addresses) && addresses.length === 1 ? addresses[0]?.address : undefined
 }
 
-// SES reports a bounce's null envelope sender as nothing between the angle brackets
+// A bounce has a null envelope sender, which may arrive as '' or '<>'
 const isAddress = (value: unknown): value is string => isString(value) && value !== '' && value !== '<>'
 
 // The senders the SES receipt authenticated: the envelope sender with SPF PASS, and the single From address with DMARC
@@ -465,6 +466,10 @@ export const classifyEmail = (
 
   const { ruleIds, score } = scoreSignals(context)
   const isSpam = isCaughtBySettings({ ruleIds, score }, settings)
-  const isCaughtByRuleAlone = isSpam && score < getThreshold(settings?.sensitivity)
-  return { isSpam, ruleIds: isCaughtByRuleAlone ? [...ruleIds, SUSPICIOUS_SENDER_RULE_ID] : ruleIds, score }
+  const isCaughtBySuspiciousSenderRuleAlone = isSpam && score < getThreshold(settings?.sensitivity)
+  return {
+    isSpam,
+    ruleIds: isCaughtBySuspiciousSenderRuleAlone ? [...ruleIds, SUSPICIOUS_SENDER_RULE_ID] : ruleIds,
+    score,
+  }
 }

@@ -45,8 +45,8 @@ values, etc.
   and update every pinned hash; never reference another repo's copy by an on-disk path.
 - **\_\_tests\_\_/unit/spam-body-vectors.json** — body-part, sender-rule, settings-decision and whole-email vectors for
   `getBodyParts` and `isCaughtBySettings` (`src/utils/spam-score.ts`), `matchesSenderRule` (`src/utils/bounce.ts`)
-  and `classifyEmail`. It is a byte copy of the file in `emails-email-api`, which keeps identical copies of that code
-  for its spam suggestions and impact check. Both copies pin the same SHA-256 in their tests
+  and `classifyEmail`. It is a byte copy of the file in `emails-email-api`, which keeps identical copies of the first
+  three for its spam suggestions and impact check. Both copies pin the same SHA-256 in their tests
   (`spam-body-vectors.test.ts` here). Change the code in both repos, both copies of the file and both hashes together.
 - **scripts/** — developer scripts: deployment helpers, `anonymize-fixture.ts` (reads one raw message from stdin in
   memory and writes only the anonymized fixture) and `calibrate.ts` (scores one message from stdin in memory, prints

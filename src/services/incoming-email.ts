@@ -1,5 +1,5 @@
 import { defaultAccountId } from '../config'
-import { Account, ParsedMail, SESReceipt } from '../types'
+import { Account, ParsedMail, SESReceipt, SpamResult } from '../types'
 import { copyAttachmentsToAccount, uploadAttachments } from '../utils/attachments'
 import { shouldBounceSender } from '../utils/bounce'
 import { forwardEmail } from '../utils/forwarding'
@@ -70,20 +70,18 @@ const classifyOrSpam = (
   }
 }
 
-// Recording the result must never affect filing, so on a failure the mail is registered without one. The value is the
-// optional last argument of registerReceivedEmail: empty when there is no result.
-const getSpamResultArgs = (
+// Recording the result must never affect filing, so on a failure the mail is registered without one.
+const getSpamResultOrUndefined = (
   messageId: string,
   parsedMail: ParsedMail,
   receipt: SESReceipt,
   envelopeSender: string,
-): [ReturnType<typeof getSpamResult>?] => {
+): SpamResult | undefined => {
   try {
-    const spamResult = getSpamResult(parsedMail, receipt, envelopeSender, getRecipientDomains(receipt.recipients))
-    return spamResult ? [spamResult] : []
+    return getSpamResult(parsedMail, receipt, envelopeSender, getRecipientDomains(receipt.recipients))
   } catch (error: any) {
     logWarn('Unable to compute spam result', { error: error?.name, messageId })
-    return []
+    return undefined
   }
 }
 
@@ -176,15 +174,15 @@ export const processReceivedEmail = async (
 
   // Once per message: the result does not depend on the account. Bounced mail is registered without it, since the filter
   // never judged that mail and the result would explain it wrongly.
-  const spamResultArgs = getSpamResultArgs(messageId, parsedMail, receipt, envelopeSender)
+  const spamResult = getSpamResultOrUndefined(messageId, parsedMail, receipt, envelopeSender)
 
   const attachments = await uploadAttachments(messageId, parsedMail.attachments)
 
   for (const recipient of validRecipients) {
     const accountId = extractAccountFromAddress(recipient)
     const folder = spamRecipients.has(recipient) ? 'spam' : 'inbox'
-    const resultArgs = classifiedRecipients.has(recipient) ? spamResultArgs : []
-    await registerReceivedEmail(recipient, messageId, parsedMail, folder, ...resultArgs)
+    const recordedResult = classifiedRecipients.has(recipient) ? spamResult : undefined
+    await registerReceivedEmail(recipient, messageId, parsedMail, folder, recordedResult)
     await copyS3Object(`inbound/${messageId}`, `received/${accountId}/${messageId}`)
     await copyAttachmentsToAccount(accountId, messageId, attachments)
   }
